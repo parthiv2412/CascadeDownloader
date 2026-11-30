@@ -1,0 +1,144 @@
+name: CascadeDownloader
+options:
+  bundleIdPrefix: io.github.parthiv2412
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+packages:
+  # WhisperKit: on-device speech recognition (Core ML on the Apple GPU and Neural Engine).
+  ArgmaxOSS:
+    url: https://github.com/argmaxinc/argmax-oss-swift.git
+    from: 1.1.1
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Unsigned / ad-hoc builds ("Sign to Run Locally"). No Apple Developer account needed.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ENABLE_HARDENED_RUNTIME: NO
+
+targets:
+  CascadeDownloader:
+    type: application
+    platform: macOS
+    # Shared scheme, so `xcodebuild -scheme CascadeDownloader` (scripts/install.sh) works.
+    scheme: {}
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+      - path: Shared
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Cascade Downloader
+        CFBundleName: Cascade Downloader
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: "Copyright © 2026 Cascade Downloader contributors. GPL-3.0."
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.parthiv2412.cascade
+            CFBundleURLSchemes: [cascade]
+        LSUIElement: false
+        NSAppleEventsUsageDescription: Cascade uses System Events to put the Mac to sleep or shut it down after a scheduled queue finishes, if you turn that on.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.parthiv2412.CascadeDownloader
+        PRODUCT_NAME: Cascade Downloader
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    entitlements:
+      path: App/CascadeDownloader.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.automation.apple-events: true
+    dependencies:
+      - package: ArgmaxOSS
+        product: WhisperKit
+      - target: cascade-nmh
+        embed: false
+      - target: CascadeSafariExtension
+        embed: true
+        codeSign: true
+    postBuildScripts:
+      - name: Embed native messaging host
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          DEST="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS"
+          cp -f "$BUILT_PRODUCTS_DIR/cascade-nmh" "$DEST/cascade-nmh"
+          codesign --force --sign - "$DEST/cascade-nmh" || true
+      - name: Embed FFmpeg (if built)
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          SRC="$SRCROOT/vendor/ffmpeg/bin/ffmpeg"
+          DEST="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS"
+          if [ -x "$SRC" ]; then
+            cp -f "$SRC" "$DEST/ffmpeg"
+            codesign --force --sign - "$DEST/ffmpeg" || true
+          else
+            echo "warning: Bundled FFmpeg not found. Run scripts/build-ffmpeg.sh, or Cascade will look for a Homebrew ffmpeg."
+          fi
+
+  cascade-nmh:
+    type: tool
+    platform: macOS
+    sources:
+      - path: NativeHost
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_NAME: cascade-nmh
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.parthiv2412.CascadeDownloader.nmh
+        SKIP_INSTALL: YES
+
+  CascadeSafariExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: SafariExtension
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+      - path: Shared
+    info:
+      path: SafariExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Cascade Downloader
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    entitlements:
+      path: SafariExtension/CascadeSafariExtension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.parthiv2412.CascadeDownloader.SafariExtension
+        PRODUCT_NAME: CascadeSafariExtension
+        SKIP_INSTALL: YES
+    postBuildScripts:
+      - name: Build and copy Safari web extension files
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          if ! command -v node >/dev/null; then
+            echo "error: Node.js is required to build the browser extension (brew install node)."
+            exit 1
+          fi
+          cd "$SRCROOT/Extension"
+          node build.mjs safari
+          DEST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          mkdir -p "$DEST"
+          rsync -a --exclude '.DS_Store' "$SRCROOT/Extension/dist/safari/" "$DEST/"

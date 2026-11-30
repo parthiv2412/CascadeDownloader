@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --line: rgba(0, 0, 0, 0.1);
+  --row: rgba(0, 0, 0, 0.04);
+  --accent: #1f4fd8;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1e1f24; --fg: #f2f2f7; --muted: #a1a1a6; --line: rgba(255,255,255,.12); --row: rgba(255,255,255,.06); --accent: #4d7cff; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; width: 360px; background: var(--bg); color: var(--fg);
+  font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 14px; margin: 0; flex: 1; }
+h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+section:last-of-type { border-bottom: 0; }
+.status { font-size: 11px; padding: 2px 7px; border-radius: 10px; background: var(--row); color: var(--muted); }
+.status.ok { background: rgba(52, 199, 89, .15); color: #248a3d; }
+.status.bad { background: rgba(255, 59, 48, .15); color: #d70015; }
+.muted { color: var(--muted); margin: 4px 0; }
+.media { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; }
+.item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; background: var(--row); }
+.item .info { flex: 1; min-width: 0; }
+.item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .meta { font-size: 11px; color: var(--muted); }
+.live { background: #e5383b; color: #fff; border-radius: 3px; padding: 0 4px; font-weight: 700; font-size: 10px; margin-right: 4px; }
+button { border: 0; border-radius: 6px; padding: 5px 9px; font: 600 12px -apple-system, sans-serif; cursor: pointer; background: var(--row); color: var(--fg); }
+button.primary { background: var(--accent); color: #fff; }
+button:disabled { opacity: .4; cursor: default; }
+.settings label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.settings label.inline { gap: 6px; }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--muted); }
+textarea { width: 100%; margin-top: 6px; font: 12px ui-monospace, Menlo, monospace; background: var(--row); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+input[type=number] { width: 80px; background: var(--row); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 5px; }

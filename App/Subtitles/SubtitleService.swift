@@ -1,0 +1,234 @@
+import Foundation
+
+/// Creates subtitles for finished videos, one video at a time (the speech model is large):
+///
+/// 1. Extract the audio (16 kHz mono) — AVFoundation
+/// 2. Load Whisper (downloaded once into Cascade's own folder)
+/// 3. Detect the spoken language
+/// 4. Transcribe on the Mac, clean up, save `video.<lang>.srt`
+/// 5. Translate to English with Claude / GPT / Gemini, save `video.en.srt`
+/// 6. Merge both as soft subtitle tracks into the video (English on by default)
+final class SubtitleService {
+    private weak var manager: DownloadManager?
+    private let transcriber = Transcriber()
+    private var waiting: [UUID] = []
+    private var current: (id: UUID, task: Task<Void, Never>)?
+
+    init(manager: DownloadManager) {
+        self.manager = manager
+    }
+
+    static let videoExtensions = ["mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "flv", "wmv"]
+
+    static func canTranscribe(_ record: DownloadRecord) -> Bool {
+        record.status == .completed && videoExtensions.contains(record.fileURL.pathExtension.lowercased())
+    }
+
+    func isQueuedOrRunning(_ id: UUID) -> Bool {
+        current?.id == id || waiting.contains(id)
+    }
+
+    func enqueue(_ item: DownloadItem) {
+        guard Self.canTranscribe(item.record), !isQueuedOrRunning(item.id) else { return }
+        waiting.append(item.id)
+        item.subtitleStage = "Waiting for subtitles"
+        item.subtitleProgress = nil
+        startNext()
+    }
+
+    func cancel(_ item: DownloadItem) {
+        if current?.id == item.id {
+            transcriber.cancel()
+            current?.task.cancel()
+        } else {
+            waiting.removeAll { $0 == item.id }
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+        }
+    }
+
+    private func startNext() {
+        guard current == nil, let manager else { return }
+        while let id = waiting.first {
+            waiting.removeFirst()
+            guard let item = manager.items.first(where: { $0.id == id }) else { continue }
+            let task = Task { @MainActor [weak self] in
+                await self?.run(item)
+                self?.current = nil
+                self?.startNext()
+            }
+            current = (id, task)
+            return
+        }
+    }
+
+    // MARK: - The job
+
+    @MainActor
+    private func run(_ item: DownloadItem) async {
+        guard let manager else { return }
+        let settings = manager.settings
+        let video = item.record.fileURL
+        let base = video.deletingPathExtension()
+        // Keep the Mac awake until the job is done (transcription can take a while).
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled], reason: "Creating subtitles")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
+        func stage(_ text: String, _ progress: Double? = nil) {
+            item.subtitleStage = text
+            item.subtitleProgress = progress
+        }
+
+        do {
+            guard let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else {
+                throw DownloadError.ffmpegMissing
+            }
+
+            // 1. Audio
+            stage("Extracting audio", 0)
+            let (samples, duration) = try await AudioExtractor.extract(url: video) { p in
+                Task { @MainActor in if item.subtitleStage == "Extracting audio" { item.subtitleProgress = p } }
+            }
+
+            // 2. Speech model
+            stage("Loading speech model")
+            try await transcriber.load(model: settings.whisperModel.rawValue) { p in
+                Task { @MainActor in
+                    if p < 1 { item.subtitleStage = "Downloading speech model (one time)"; item.subtitleProgress = p }
+                }
+            }
+
+            // 3. Language
+            try Task.checkCancellation()
+            stage("Detecting language")
+            let language = try await transcriber.detectLanguage(samples)
+            let languageName = Languages.name(language)
+
+            // 4. Transcribe + clean
+            stage("Transcribing \(languageName)", 0)
+            let speech = transcriber
+            let poller = Task { @MainActor in
+                while !Task.isCancelled {
+                    item.subtitleProgress = speech.fraction
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            let raw: [RawSegment]
+            do {
+                raw = try await transcriber.transcribe(samples, language: language)
+                poller.cancel()
+            } catch {
+                poller.cancel()
+                throw error
+            }
+            stage("Cleaning up subtitles")
+            let (cues, _) = SubtitleCleaner.clean(raw, audioDuration: duration, language: language)
+            guard !cues.isEmpty else { throw SubtitleError("No speech was recognised in this video.") }
+
+            let originalSRT = base.appendingPathExtension("\(language).srt")
+            try SRT.write(cues, to: originalSRT)
+            var files = [originalSRT.lastPathComponent]
+            var warning: String?
+
+            // 5. English
+            var englishSRT: URL?
+            if language == "en" {
+                englishSRT = originalSRT
+            } else if settings.translateToEnglish {
+                let provider = settings.translationProvider
+                if let key = APIKeys.key(for: provider) {
+                    stage("Translating to English", 0)
+                    let translator = SubtitleTranslator(provider: provider, apiKey: key,
+                                                        model: settings.translationModel(for: provider),
+                                                        sourceLanguage: language)
+                    let english = try await translator.translate(
+                        cues.map(\.text),
+                        progress: { p in Task { @MainActor in item.subtitleProgress = p } },
+                        log: { line in NSLog("Cascade subtitles: \(line)") }
+                    )
+                    let url = base.appendingPathExtension("en.srt")
+                    try SRT.write(zip(cues, english).map { Cue(start: $0.start, end: $0.end, text: $1) }, to: url)
+                    files.append(url.lastPathComponent)
+                    englishSRT = url
+                } else {
+                    warning = "No \(provider.displayName) API key, so the English translation was skipped (Settings → Subtitles)."
+                }
+            }
+
+            // 6. Merge into the video
+            if settings.embedSubtitles {
+                stage("Merging subtitles into the video")
+                var tracks: [(url: URL, language: String, title: String)] = []
+                if let englishSRT { tracks.append((englishSRT, "en", "English")) }
+                if language != "en" { tracks.append((originalSRT, language, languageName)) }
+                if let note = try await SubtitleMuxer.embed(tracks, into: video, ffmpeg: ffmpeg,
+                                                            logURL: DownloadManager.ffmpegLogURL(for: item.id)) {
+                    warning = [warning, note].compactMap { $0 }.joined(separator: " ")
+                }
+            }
+
+            item.record.subtitleLanguage = language
+            item.record.subtitleFiles = files
+            item.record.errorMessage = warning
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+            Notifier.notify(title: "Subtitles ready",
+                            body: "\(item.record.fileName) — \(languageName)\(englishSRT != nil && language != "en" ? " + English" : "")",
+                            fileURL: video)
+        } catch is CancellationError {
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+        } catch {
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+            item.record.errorMessage = "Subtitles: \(error.localizedDescription)"
+        }
+        manager.markDirty()
+    }
+}
+
+/// Adds subtitle tracks to a finished video without re-encoding.
+enum SubtitleMuxer {
+    /// Replaces any subtitle tracks in `video` with `tracks` (first one on by default).
+    /// Keeps every video/audio stream, the cover art and the metadata.
+    /// Returns a note if the container can't hold subtitles (the .srt files are still there).
+    static func embed(_ tracks: [(url: URL, language: String, title: String)], into video: URL,
+                      ffmpeg: URL, logURL: URL?) async throws -> String? {
+        guard !tracks.isEmpty else { return nil }
+        let ext = video.pathExtension.lowercased()
+        let codec: String
+        let format: String
+        switch ext {
+        case "mp4", "m4v", "mov": codec = "mov_text"; format = ext == "mov" ? "mov" : "mp4"
+        case "mkv": codec = "srt"; format = "matroska"
+        default: return "This video format can't hold subtitle tracks; use the .srt files next to it."
+        }
+
+        let output = video.deletingLastPathComponent().appendingPathComponent(".\(video.lastPathComponent).subs.\(ext)")
+        try? FileManager.default.removeItem(at: output)
+
+        var args = ["-hide_banner", "-nostats", "-loglevel", "warning", "-y", "-i", video.path]
+        for track in tracks { args += ["-i", track.url.path] }
+        args += ["-map", "0", "-map", "-0:s"]
+        for i in tracks.indices { args += ["-map", "\(i + 1):0"] }
+        args += ["-c", "copy", "-c:s", codec]
+        for (i, track) in tracks.enumerated() {
+            args += ["-metadata:s:s:\(i)", "language=\(Languages.iso6392(track.language))",
+                     "-metadata:s:s:\(i)", "title=\(track.title)",
+                     "-disposition:s:\(i)", i == 0 ? "default" : "0"]
+        }
+        if format != "matroska" { args += ["-movflags", "+faststart"] }
+        args += ["-f", format, output.path]
+
+        let tagLog = logURL?.deletingPathExtension().appendingPathExtension("subtitles.log")
+        switch await FFmpegJob.run(executable: ffmpeg, arguments: args, logURL: tagLog) {
+        case .success:
+            _ = try FileManager.default.replaceItemAt(video, withItemAt: output)
+            return nil
+        case .failure(let error):
+            try? FileManager.default.removeItem(at: output)
+            throw SubtitleError("Couldn't merge the subtitles into the video (\(error.localizedDescription)). The .srt files are saved next to it.")
+        }
+    }
+}
