@@ -6,6 +6,14 @@ options:
   createIntermediateGroups: true
   developmentLanguage: en
 
+# Debug/Release: unsigned builds for your own Mac (scripts/install.sh), or Developer ID
+# builds when scripts/notarize.sh passes a team. AppStore: the sandboxed Mac App Store
+# build (scripts/appstore-archive.sh). See docs/APP_STORE.md.
+configs:
+  Debug: debug
+  Release: release
+  AppStore: release
+
 packages:
   # WhisperKit: on-device speech recognition (Core ML on the Apple GPU and Neural Engine).
   ArgmaxOSS:
@@ -25,6 +33,13 @@ settings:
     DEVELOPMENT_TEAM: ""
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     ENABLE_HARDENED_RUNTIME: NO
+  configs:
+    AppStore:
+      # Signed with your team (pass DEVELOPMENT_TEAM, or pick the team in Xcode's Signing tab).
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: Apple Development
+      ENABLE_HARDENED_RUNTIME: YES
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: APPSTORE
 
 targets:
   CascadeDownloader:
@@ -49,12 +64,18 @@ targets:
           - CFBundleURLName: io.github.parthiv2412.cascade
             CFBundleURLSchemes: [cascade]
         LSUIElement: false
+        # Only standard HTTPS (URLSession) is used: exempt from export documentation.
+        ITSAppUsesNonExemptEncryption: false
         NSAppleEventsUsageDescription: Cascade uses System Events to put the Mac to sleep or shut it down after a scheduled queue finishes, if you turn that on.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.parthiv2412.CascadeDownloader
         PRODUCT_NAME: Cascade Downloader
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        AppStore:
+          # Sandboxed: network, user-chosen folders, ~/Downloads. No Apple Events.
+          CODE_SIGN_ENTITLEMENTS: App/AppStore.entitlements
     entitlements:
       path: App/CascadeDownloader.entitlements
       properties:
@@ -74,17 +95,39 @@ targets:
         script: |
           set -e
           DEST="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS"
+          if [ "$CONFIGURATION" = "AppStore" ]; then
+            # The sandboxed App Store build doesn't use Chrome/Firefox native messaging.
+            rm -f "$DEST/cascade-nmh"
+            exit 0
+          fi
           cp -f "$BUILT_PRODUCTS_DIR/cascade-nmh" "$DEST/cascade-nmh"
-          codesign --force --sign - "$DEST/cascade-nmh" || true
+          IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+          if [ "$IDENTITY" = "-" ]; then
+            codesign --force --sign - "$DEST/cascade-nmh" || true
+          else
+            codesign --force --sign "$IDENTITY" --options runtime --timestamp "$DEST/cascade-nmh"
+          fi
       - name: Embed FFmpeg (if built)
         basedOnDependencyAnalysis: false
         script: |
           set -e
           SRC="$SRCROOT/vendor/ffmpeg/bin/ffmpeg"
           DEST="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS"
+          IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
           if [ -x "$SRC" ]; then
             cp -f "$SRC" "$DEST/ffmpeg"
-            codesign --force --sign - "$DEST/ffmpeg" || true
+            if [ "$CONFIGURATION" = "AppStore" ]; then
+              # Helper tools in a sandboxed app must inherit the app's sandbox.
+              codesign --force --sign "$IDENTITY" --options runtime \
+                --entitlements "$SRCROOT/App/FFmpeg-AppStore.entitlements" "$DEST/ffmpeg"
+            elif [ "$IDENTITY" = "-" ]; then
+              codesign --force --sign - "$DEST/ffmpeg" || true
+            else
+              codesign --force --sign "$IDENTITY" --options runtime --timestamp "$DEST/ffmpeg"
+            fi
+          elif [ "$CONFIGURATION" = "AppStore" ]; then
+            echo "error: The App Store build needs the bundled FFmpeg. Run scripts/build-ffmpeg.sh first."
+            exit 1
           else
             echo "warning: Bundled FFmpeg not found. Run scripts/build-ffmpeg.sh, or Cascade will look for a Homebrew ffmpeg."
           fi
@@ -138,7 +181,10 @@ targets:
             exit 1
           fi
           cd "$SRCROOT/Extension"
-          node build.mjs safari
+          # The App Store build gets the extension without the video grabber.
+          VARIANT=safari
+          if [ "$CONFIGURATION" = "AppStore" ]; then VARIANT=safari-appstore; fi
+          node build.mjs "$VARIANT"
           DEST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
           mkdir -p "$DEST"
-          rsync -a --exclude '.DS_Store' "$SRCROOT/Extension/dist/safari/" "$DEST/"
+          rsync -a --exclude '.DS_Store' "$SRCROOT/Extension/dist/$VARIANT/" "$DEST/"

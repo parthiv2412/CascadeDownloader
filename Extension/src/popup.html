@@ -11,7 +11,7 @@
     <span id="status" class="status">Checking…</span>
   </header>
 
-  <section>
+  <section id="mediaSection">
     <h2>Media on this page</h2>
     <div id="media" class="media"><p class="muted">Looking…</p></div>
   </section>
@@ -23,13 +23,13 @@
 
   <section class="settings">
     <label id="takeoverRow"><input type="checkbox" id="takeover"> Send browser downloads to Cascade</label>
-    <label><input type="checkbox" id="showGrabber"> Show “Download video” button on videos</label>
+    <label id="grabberRow"><input type="checkbox" id="showGrabber"> Show “Download video” button on videos</label>
     <details>
       <summary>File types to take over</summary>
       <textarea id="extensions" rows="4" spellcheck="false"></textarea>
       <label class="inline">Skip files smaller than <input type="number" id="minSizeKB" min="0" step="100"> KB</label>
     </details>
-    <details>
+    <details id="detailsRow">
       <summary>Page details saved into videos</summary>
       <p class="muted">Labels to look for on the page. Their values, the page title and the video's poster are written into the downloaded file.</p>
       <textarea id="metadataLabels" rows="3" spellcheck="false"></textarea>

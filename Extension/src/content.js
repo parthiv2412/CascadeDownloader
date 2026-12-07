@@ -9,7 +9,9 @@
   window.__cascadeContent = true;
 
   const isTop = window === window.top;
-  let settings = { showGrabber: true };
+  // "off" in the Mac App Store build, which has no video grabber (build.mjs).
+  const MEDIA = "__CASCADE_MEDIA__" !== "off";
+  let settings = { showGrabber: "__CASCADE_MEDIA__" !== "off" };
   let mediaItems = [];
 
   function send(message) {
@@ -47,7 +49,7 @@
       (document.head || document.documentElement).appendChild(script);
     } catch {}
   }
-  injectHook();
+  if (MEDIA) injectHook();
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.data?.__cascade !== "media-url") return;
@@ -74,7 +76,9 @@
     scanMedia();
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
   }
-  if (document.readyState === "loading") {
+  if (!MEDIA) {
+    // Links only.
+  } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", startObserving, { once: true });
   } else {
     startObserving();
@@ -504,6 +508,6 @@
   send({ type: "get-settings" }).then((s) => { if (s) settings = s; });
   send({ type: "get-media" }).then((r) => { if (r?.items) mediaItems = r.items; });
   api.storage?.onChanged?.addListener((changes) => {
-    if (changes.showGrabber) settings.showGrabber = changes.showGrabber.newValue;
+    if (changes.showGrabber) settings.showGrabber = MEDIA && changes.showGrabber.newValue;
   });
 })();

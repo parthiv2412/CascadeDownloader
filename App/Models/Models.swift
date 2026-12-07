@@ -137,6 +137,11 @@ enum AfterQueueAction: String, Codable, CaseIterable, Identifiable {
         case .shutDown: "Shut down Mac"
         }
     }
+
+    /// The actions this build can perform (the App Store build can't sleep or shut down the Mac).
+    static var available: [AfterQueueAction] {
+        Edition.hasPowerActions ? allCases : [.nothing, .quitApp]
+    }
 }
 
 struct QueueSchedule: Codable, Equatable {

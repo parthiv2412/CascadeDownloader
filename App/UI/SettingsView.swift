@@ -1,4 +1,5 @@
 import AppKit
+import SafariServices
 import SwiftUI
 
 struct SettingsView: View {
@@ -66,6 +67,7 @@ private struct GeneralSettings: View {
         panel.canCreateDirectories = true
         panel.directoryURL = URL(fileURLWithPath: manager.settings.baseFolder)
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        FolderAccess.remember(url)
         let oldBase = manager.settings.baseFolder
         manager.settings.baseFolder = url.path
         // Move category folders that still live under the old base folder.
@@ -171,6 +173,7 @@ private struct CategorySettings: View {
                                 panel.canChooseFiles = false
                                 panel.canCreateDirectories = true
                                 if panel.runModal() == .OK, let url = panel.url {
+                                    FolderAccess.remember(url)
                                     manager.categories[index].folder = url.path
                                 }
                             }
@@ -193,6 +196,32 @@ private struct BrowserSettings: View {
     @State private var message: String?
 
     var body: some View {
+        if Edition.isAppStore {
+            appStoreBody
+        } else {
+            fullBody
+        }
+    }
+
+    /// The App Store build is sandboxed and works with Safari through its built-in extension.
+    private var appStoreBody: some View {
+        Form {
+            Section("Safari") {
+                Text("Cascade’s Safari extension is installed with the app. Turn it on in Safari → Settings → Extensions, then allow it on all websites.")
+                Text("Right-click a link and choose **Download with Cascade**, or right-click a page and choose **Download All Links with Cascade**.")
+                Button("Open Safari Extension Settings") {
+                    SFSafariApplication.showPreferencesForExtension(withIdentifier: SafariExtensionInfo.identifier) { _ in }
+                }
+            }
+            Section("Other browsers") {
+                Text("Copy a download link in any browser and press ⇧⌘V in Cascade, or turn on clipboard monitoring in Settings → General.")
+            }
+        }
+        .font(.callout)
+        .formStyle(.grouped)
+    }
+
+    private var fullBody: some View {
         Form {
             Section("Native messaging (Chrome, Brave, Edge, Arc, Vivaldi, Opera, Firefox)") {
                 ForEach(NativeHostInstaller.browsers) { browser in
@@ -250,10 +279,13 @@ private struct MediaSettings: View {
                         Text("Not found").foregroundStyle(.red)
                     }
                 }
+                if !Edition.isAppStore {
                 TextField("Custom path (optional)", text: $manager.settings.ffmpegPathOverride)
                 Text("Cascade uses the FFmpeg bundled in the app (build it with scripts/build-ffmpeg.sh). Otherwise it looks for Homebrew’s (brew install ffmpeg).")
                     .font(.caption).foregroundStyle(.secondary)
+                }
             }
+            if Edition.hasVideoGrabber {
             Section("Metadata") {
                 Toggle("Save the page title, poster and page details into downloaded videos", isOn: $manager.settings.embedMetadata)
                 Text("Details come from labels on the page (Release date, Actress, Actor, Maker, Genre, Code by default). Change the labels in the browser extension’s popup → “Page details saved into videos”.")
@@ -263,6 +295,7 @@ private struct MediaSettings: View {
                 Text("• Video files that pages load directly (MP4, WebM, MOV…)\n• HLS (.m3u8) and DASH (.mpd) streams, merged into one MP4\n• Live HLS/DASH streams, recorded until you press Stop\n• Audio only, as M4A or MP3")
                 Text("DRM-protected streams (Netflix, Prime Video, Disney+, Spotify and similar) are refused. Check each site’s terms before downloading.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
             }
         }
         .formStyle(.grouped)
@@ -304,6 +337,10 @@ private struct SubtitleSettings: View {
                                     prompt: Text(APIKeys.key(for: provider) == nil ? "Paste API key" : "•••••• saved"))
                             .labelsHidden()
                         Button("Save") {
+                            guard AIConsent.ensure(provider) else {
+                                keyStatus = "Not saved. Translation needs your permission to send subtitle text to \(provider.displayName)."
+                                return
+                            }
                             keyStatus = APIKeys.save(keyText, for: provider) ? "Saved to your Keychain." : "Couldn't save the key."
                             keyText = ""
                             refresh += 1
@@ -312,6 +349,7 @@ private struct SubtitleSettings: View {
                         if APIKeys.key(for: provider) != nil {
                             Button("Remove") {
                                 APIKeys.remove(provider)
+                                AIConsent.revoke(provider)
                                 keyStatus = "Removed."
                                 refresh += 1
                             }

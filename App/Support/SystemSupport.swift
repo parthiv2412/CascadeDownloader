@@ -43,12 +43,14 @@ enum SystemActions {
         case .quitApp:
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
         case .sleep:
+            guard Edition.hasPowerActions else { return }
             // pmset needs no special permission to sleep the Mac.
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
             process.arguments = ["sleepnow"]
             try? process.run()
         case .shutDown:
+            guard Edition.hasPowerActions else { return }
             // Asks System Events (macOS will request Automation permission the first time).
             let script = NSAppleScript(source: "tell application \"System Events\" to shut down")
             var error: NSDictionary?
@@ -105,6 +107,7 @@ enum NativeHostInstaller {
 
     @discardableResult
     static func installAll() -> [String] {
+        guard Edition.hasNativeMessaging else { return [] }
         guard let host = hostExecutable else { return [] }
         var installed: [String] = []
         for browser in browsers where browserPresent(browser) {

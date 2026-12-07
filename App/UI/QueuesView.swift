@@ -133,7 +133,7 @@ struct QueueEditor: View {
 
                 Section("When the queue finishes") {
                     Picker("Then", selection: $queue.afterAction) {
-                        ForEach(AfterQueueAction.allCases) { action in
+                        ForEach(AfterQueueAction.available) { action in
                             Text(action.label).tag(action)
                         }
                     }

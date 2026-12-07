@@ -137,7 +137,7 @@ final class SubtitleService {
                 englishSRT = originalSRT
             } else if settings.translateToEnglish {
                 let provider = settings.translationProvider
-                if let key = APIKeys.key(for: provider) {
+                if let key = APIKeys.key(for: provider), await AIConsent.ensure(provider) {
                     stage("Translating to English", 0)
                     let translator = SubtitleTranslator(provider: provider, apiKey: key,
                                                         model: settings.translationModel(for: provider),
@@ -152,7 +152,9 @@ final class SubtitleService {
                     files.append(url.lastPathComponent)
                     englishSRT = url
                 } else {
-                    warning = "No \(provider.displayName) API key, so the English translation was skipped (Settings → Subtitles)."
+                    warning = APIKeys.key(for: provider) == nil
+                        ? "No \(provider.displayName) API key, so the English translation was skipped (Settings → Subtitles)."
+                        : "You didn't allow sending subtitle text to \(provider.displayName), so the English translation was skipped."
                 }
             }
 

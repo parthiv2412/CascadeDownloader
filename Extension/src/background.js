@@ -8,6 +8,8 @@
 const api = globalThis.browser ?? globalThis.chrome;
 const TARGET = "__CASCADE_TARGET__"; // replaced by build.mjs: chromium | firefox | safari
 const HOST = "io.github.parthiv2412.cascade";
+// "off" in the Mac App Store build, which has no video grabber (build.mjs).
+const MEDIA = "__CASCADE_MEDIA__" !== "off";
 
 const DEFAULTS = {
   takeover: true,
@@ -167,7 +169,7 @@ function createMenus() {
     .catch(() => {})
     .then(() => {
       api.contextMenus.create({ id: "cascade-link", title: "Download with Cascade", contexts: ["link"] });
-      api.contextMenus.create({ id: "cascade-media", title: "Download with Cascade", contexts: ["video", "audio"] });
+      if (MEDIA) api.contextMenus.create({ id: "cascade-media", title: "Download with Cascade", contexts: ["video", "audio"] });
       api.contextMenus.create({ id: "cascade-all", title: "Download All Links with Cascade", contexts: ["page", "selection"] });
     });
 }
@@ -356,7 +358,7 @@ async function addMedia(tabId, url, info = {}) {
   notifyTab(tabId);
 }
 
-if (api.webRequest?.onHeadersReceived) {
+if (MEDIA && api.webRequest?.onHeadersReceived) {
   try {
     api.webRequest.onHeadersReceived.addListener(
       (details) => {
@@ -399,14 +401,17 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   switch (message.type) {
     case "page-media":
+      if (!MEDIA) return false;
       for (const found of message.items || []) addMedia(tabId, found.url, { type: classify(found.url, found.mime) ?? found.type });
       return false;
 
     case "get-media":
+      if (!MEDIA) { sendResponse({ items: [] }); return false; }
       ready.then(() => sendResponse({ items: visibleMedia(tabId) }));
       return true;
 
     case "download-media": {
+      if (!MEDIA) { sendResponse({ ok: false, error: "Not available" }); return false; }
       const item = message.item;
       (async () => {
         let tab = sender.tab;
@@ -435,7 +440,9 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
 
     case "get-settings":
-      getSettings().then((settings) => sendResponse({ ...settings, target: TARGET }));
+      getSettings().then((settings) => sendResponse({
+        ...settings, showGrabber: MEDIA && settings.showGrabber, media: MEDIA, target: TARGET,
+      }));
       return true;
 
     default:

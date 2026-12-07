@@ -296,6 +296,7 @@ struct AddDownloadView: View {
         panel.directoryURL = URL(fileURLWithPath: draft.directory)
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
+            FolderAccess.remember(url)
             draft.directory = url.path
         }
     }

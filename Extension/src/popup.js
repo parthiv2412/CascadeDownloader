@@ -1,5 +1,6 @@
 const api = globalThis.browser ?? globalThis.chrome;
 const TARGET = "__CASCADE_TARGET__";
+const MEDIA = "__CASCADE_MEDIA__" !== "off";
 
 const $ = (id) => document.getElementById(id);
 
@@ -120,7 +121,10 @@ async function checkFirefoxAccess() {
   });
 }
 
+if (!MEDIA) {
+  for (const id of ["mediaSection", "grabberRow", "detailsRow"]) $(id).hidden = true;
+}
 checkApp();
-showMedia();
+if (MEDIA) showMedia();
 loadSettings();
 checkFirefoxAccess();

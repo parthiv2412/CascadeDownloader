@@ -5,11 +5,14 @@ enum FFmpegLocator {
     static func find(override: String) -> URL? {
         let fm = FileManager.default
         var candidates: [String] = []
-        if !override.isEmpty { candidates.append((override as NSString).expandingTildeInPath) }
         if let exeDir = Bundle.main.executableURL?.deletingLastPathComponent() {
             candidates.append(exeDir.appendingPathComponent("ffmpeg").path)
         }
+        #if !APPSTORE
+        // The sandboxed App Store build can only run the FFmpeg signed inside the app.
+        if !override.isEmpty { candidates.insert((override as NSString).expandingTildeInPath, at: 0) }
         candidates += ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+        #endif
         return candidates.first { fm.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
     }
 }

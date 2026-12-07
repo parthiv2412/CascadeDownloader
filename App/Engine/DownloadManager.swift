@@ -77,6 +77,7 @@ final class DownloadManager: SegmentedDownloadDelegate {
     }()
 
     init() {
+        FolderAccess.restoreAll()
         hostToken = Store.ensureHostToken()
         let state = store.load() ?? PersistedState()
         let base = URL(fileURLWithPath: state.settings.baseFolder)
@@ -148,6 +149,14 @@ final class DownloadManager: SegmentedDownloadDelegate {
             guard let scheme = URL(string: link)?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { continue }
             var single = request
             single.url = link
+            if !Edition.hasVideoGrabber {
+                // App Store build: plain links only, no stream grabbing or live recording.
+                if MediaInspector.looksLikeHLS(link) || MediaInspector.looksLikeDASH(link) { continue }
+                single.kind = "file"
+                single.mediaType = nil
+                single.isLive = nil
+                single.audioOnly = nil
+            }
             if index > 0 { single.filename = nil }
             var draft = makeDraft(from: single)
             draft.fromBrowser = true

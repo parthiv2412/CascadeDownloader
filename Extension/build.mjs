@@ -3,6 +3,8 @@
 //
 //   node build.mjs            -> dist/chromium, dist/firefox, dist/safari
 //   node build.mjs safari     -> dist/safari only (used by the Xcode build)
+//   node build.mjs safari-appstore -> dist/safari-appstore: Safari without the video grabber,
+//                                     for the Mac App Store build (App Review guideline 5.2.3)
 //
 // No npm packages needed.
 
@@ -41,6 +43,22 @@ const targets = {
     manifest.permissions = ["nativeMessaging", "contextMenus", "storage", "webRequest", "tabs"];
     return manifest;
   },
+  "safari-appstore"(manifest) {
+    // Links only: no media detection, no page hook, no "Download video" button.
+    manifest.background = { scripts: ["background.js"], persistent: false };
+    manifest.permissions = ["nativeMessaging", "contextMenus", "storage", "tabs"];
+    manifest.description = "Send links to the Cascade Downloader app for faster, resumable, multi-connection downloads.";
+    delete manifest.web_accessible_resources;
+    return manifest;
+  },
+};
+
+/** Browser each output is for (baked into the scripts), and whether it has the video grabber. */
+const variants = {
+  chromium: { browser: "chromium", media: true },
+  firefox: { browser: "firefox", media: true },
+  safari: { browser: "safari", media: true },
+  "safari-appstore": { browser: "safari", media: false },
 };
 
 function build(target) {
@@ -48,12 +66,16 @@ function build(target) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   cpSync(src, out, { recursive: true });
+  if (!variants[target].media) rmSync(join(out, "inject.js"), { force: true });
 
   // Bake the target into the scripts so they don't have to sniff the browser.
   for (const file of readdirSync(out)) {
     if (!file.endsWith(".js")) continue;
     const path = join(out, file);
-    const text = readFileSync(path, "utf8").replaceAll("__CASCADE_TARGET__", target);
+    const { browser, media } = variants[target];
+    const text = readFileSync(path, "utf8")
+      .replaceAll("__CASCADE_TARGET__", browser)
+      .replaceAll("__CASCADE_MEDIA__", media ? "on" : "off");
     writeFileSync(path, text);
   }
 
@@ -63,7 +85,7 @@ function build(target) {
 }
 
 const requested = process.argv.slice(2);
-const list = requested.length ? requested : Object.keys(targets);
+const list = requested.length ? requested : ["chromium", "firefox", "safari"];
 for (const target of list) {
   if (!targets[target]) {
     console.error(`Unknown target "${target}". Use: ${Object.keys(targets).join(", ")}`);
