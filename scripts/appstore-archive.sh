@@ -22,9 +22,15 @@ if [ ! -x vendor/ffmpeg/bin/ffmpeg ]; then
   scripts/build-ffmpeg.sh
 fi
 
-ARCHIVE="build/AppStore/Cascade Downloader.xcarchive"
-EXPORT="build/AppStore/export"
-rm -rf "$ARCHIVE" "$EXPORT"
+# Archive into Xcode's own Archives folder (internal disk, shows in Organizer). Building on an
+# exFAT/FAT drive would otherwise leave every file mode 0700/0600, which App Store Connect
+# rejects ("files that are only readable by the root user").
+STAMP="$(date +%Y-%m-%d)"
+OUTDIR="${ARCHIVE_DIR:-$HOME/Library/Developer/Xcode/Archives/$STAMP}"
+mkdir -p "$OUTDIR" build/AppStore
+ARCHIVE="$OUTDIR/Cascade Downloader $(date +%H.%M.%S).xcarchive"
+EXPORT="$OUTDIR/Cascade Downloader export"
+rm -rf "$EXPORT"
 
 echo "==> Archiving (configuration AppStore)"
 xcodebuild -project CascadeDownloader.xcodeproj -scheme CascadeDownloader \
@@ -32,6 +38,14 @@ xcodebuild -project CascadeDownloader.xcodeproj -scheme CascadeDownloader \
   -destination "generic/platform=macOS" \
   DEVELOPMENT_TEAM="$TEAM_ID" -allowProvisioningUpdates \
   -quiet archive
+
+# Everything in the app must be readable by everyone (modes aren't part of the signature).
+chmod -R u+rwX,go+rX-w "$ARCHIVE/Products/Applications"
+UNREADABLE=$(find "$ARCHIVE/Products/Applications" ! -perm -o+r | wc -l | tr -d ' ')
+if [ "$UNREADABLE" != 0 ]; then
+  echo "error: $UNREADABLE files in the app are still not world-readable (is the archive on an exFAT/FAT drive?)." >&2
+  exit 1
+fi
 
 DESTINATION=export
 [ "$UPLOAD" = 1 ] && DESTINATION=upload
