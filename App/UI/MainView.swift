@@ -36,6 +36,9 @@ struct MainView: View {
         .sheet(item: pendingDraftBinding) { draft in
             AddDownloadView(initial: draft)
                 .environment(manager)
+                // New identity per draft: with several pending (Download All Links), SwiftUI
+                // would otherwise keep the first draft's @State and show the same file again.
+                .id(draft.id)
         }
         .sheet(isPresented: $showingQueues) {
             QueuesView().environment(manager)

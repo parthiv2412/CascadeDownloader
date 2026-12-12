@@ -70,7 +70,8 @@ struct AddDownloadView: View {
                     }
                 }
 
-                if draft.kind != .file || isVideoFile {
+                // Audio extraction and page details are left out of the App Store build (guideline 5.2.3).
+                if Edition.hasVideoGrabber && (draft.kind != .file || isVideoFile) {
                     Toggle("Audio only", isOn: Binding(
                         get: { draft.audioOnly },
                         set: { value in
@@ -106,7 +107,7 @@ struct AddDownloadView: View {
                     }
                 }
 
-                if draft.kind != .file || isVideoFile || !draft.details.isEmpty || draft.posterURL != nil {
+                if Edition.hasVideoGrabber && (draft.kind != .file || isVideoFile || !draft.details.isEmpty || draft.posterURL != nil) {
                     Section("Saved into the file") {
                         Toggle("Title, poster and page details", isOn: $draft.embedMetadata)
                         if draft.embedMetadata {

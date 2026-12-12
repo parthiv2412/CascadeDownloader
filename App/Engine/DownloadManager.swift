@@ -703,7 +703,7 @@ final class DownloadManager: SegmentedDownloadDelegate {
     /// (when there's something to write), then marks the download complete.
     private func finishMedia(_ item: DownloadItem, at url: URL) {
         let record = item.record
-        guard record.embedMetadata ?? settings.embedMetadata,
+        guard Edition.hasVideoGrabber, record.embedMetadata ?? settings.embedMetadata,
               MediaTagger.canTag(url),
               MediaTagger.hasMetadata(record),
               let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else {
