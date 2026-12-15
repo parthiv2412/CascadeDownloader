@@ -334,38 +334,47 @@ private struct SubtitleSettings: View {
                 Picker("Translate with", selection: $manager.settings.translationProvider) {
                     ForEach(TranslationProvider.allCases) { Text($0.displayName).tag($0) }
                 }
-                TextField("Model", text: Binding(
-                    get: { manager.settings.translationModels[provider.rawValue] ?? "" },
-                    set: { manager.settings.translationModels[provider.rawValue] = $0 }
-                ), prompt: Text(provider.defaultModel))
-                LabeledContent("API key") {
-                    HStack {
-                        SecureField("API key", text: $keyText,
-                                    prompt: Text(APIKeys.key(for: provider) == nil ? "Paste API key" : "•••••• saved"))
-                            .labelsHidden()
-                        Button("Save") {
-                            guard AIConsent.ensure(provider) else {
-                                keyStatus = "Not saved. Translation needs your permission to send subtitle text to \(provider.displayName)."
-                                return
-                            }
-                            keyStatus = APIKeys.save(keyText, for: provider) ? "Saved to your Keychain." : "Couldn't save the key."
-                            keyText = ""
-                            refresh += 1
-                        }
-                        .disabled(keyText.trimmingCharacters(in: .whitespaces).isEmpty)
-                        if APIKeys.key(for: provider) != nil {
-                            Button("Remove") {
-                                APIKeys.remove(provider)
-                                AIConsent.revoke(provider)
-                                keyStatus = "Removed."
+                if provider != .whisper {
+                    TextField("Model", text: Binding(
+                        get: { manager.settings.translationModels[provider.rawValue] ?? "" },
+                        set: { manager.settings.translationModels[provider.rawValue] = $0 }
+                    ), prompt: Text(provider.defaultModel))
+                }
+                if provider.isLocal {
+                    Text(provider == .whisper
+                         ? "Translates the speech straight to English on this Mac. No API key, no internet, nothing filtered. Uses the original Large v3 model (downloads once, about 950 MB); wording is more literal than an AI chat model."
+                         : "Uses a model running in Ollama on this Mac. No API key and nothing leaves the computer. Install Ollama from ollama.com, then in Terminal run: ollama pull \(provider.defaultModel)")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("API key") {
+                        HStack {
+                            SecureField("API key", text: $keyText,
+                                        prompt: Text(APIKeys.key(for: provider) == nil ? "Paste API key" : "•••••• saved"))
+                                .labelsHidden()
+                            Button("Save") {
+                                guard AIConsent.ensure(provider) else {
+                                    keyStatus = "Not saved. Translation needs your permission to send subtitle text to \(provider.displayName)."
+                                    return
+                                }
+                                keyStatus = APIKeys.save(keyText, for: provider) ? "Saved to your Keychain." : "Couldn't save the key."
+                                keyText = ""
                                 refresh += 1
                             }
+                            .disabled(keyText.trimmingCharacters(in: .whitespaces).isEmpty)
+                            if APIKeys.key(for: provider) != nil {
+                                Button("Remove") {
+                                    APIKeys.remove(provider)
+                                    AIConsent.revoke(provider)
+                                    keyStatus = "Removed."
+                                    refresh += 1
+                                }
+                            }
                         }
+                        .id(refresh)
                     }
-                    .id(refresh)
+                    Text(keyStatus ?? "Stored in your Mac's Keychain. Get a key at \(provider.keyHint). Without a key, only the original-language subtitles are made.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(keyStatus ?? "Stored in your Mac's Keychain. Get a key at \(provider.keyHint). Without a key, only the original-language subtitles are made.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Output") {

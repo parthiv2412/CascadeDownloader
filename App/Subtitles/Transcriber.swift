@@ -4,6 +4,9 @@ import WhisperKit
 // Speech recognition with WhisperKit, with language detection and any-language transcription.
 
 enum SpeechModels {
+    /// Original Whisper Large v3 (compressed, about 950 MB), used for speech → English translation.
+    static let translationModel = "openai_whisper-large-v3_947MB"
+
     /// Cascade's own model folder: ~/Library/Application Support/Cascade Downloader/models.
     static var storageURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -125,12 +128,15 @@ final class Transcriber: @unchecked Sendable {
         return tokens.isEmpty ? nil : Array(tokens.suffix(200))
     }
 
-    func transcribe(_ samples: [Float], language: String, prompt: String = "", verbatim: Bool = true) async throws -> [RawSegment] {
+    /// - Parameter task: `.transcribe` keeps the spoken language; `.translate` makes Whisper write
+    ///   English directly from the audio (offline translation, no filter).
+    func transcribe(_ samples: [Float], language: String, prompt: String = "", verbatim: Bool = true,
+                    task: DecodingTask = .transcribe) async throws -> [RawSegment] {
         guard let pipe else { throw SubtitleError("Speech model isn't loaded.") }
         cancelRequested = false
 
         var opts = DecodingOptions()
-        opts.task = .transcribe
+        opts.task = task
         opts.language = language
         opts.detectLanguage = false
         opts.usePrefillPrompt = true
@@ -145,7 +151,9 @@ final class Transcriber: @unchecked Sendable {
         // No word is ever suppressed: only the blank-at-start guard stays on.
         opts.suppressTokens = []
         opts.suppressBlank = true
-        opts.promptTokens = promptTokens(userPrompt: prompt, language: language, verbatim: verbatim)
+        // The prompt is in the output language, so English for translation.
+        opts.promptTokens = promptTokens(userPrompt: prompt, language: task == .translate ? "en" : language,
+                                         verbatim: verbatim)
         // Whisper's standard guards against looping / low-confidence / silent windows.
         opts.compressionRatioThreshold = 2.4
         opts.logProbThreshold = -1.0

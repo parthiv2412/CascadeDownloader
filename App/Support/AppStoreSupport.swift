@@ -88,7 +88,7 @@ enum AIConsent {
     /// Returns true if the user has agreed, asking once if they haven't been asked yet.
     @MainActor
     static func ensure(_ provider: TranslationProvider) -> Bool {
-        if isGranted(provider) { return true }
+        if provider.isLocal || isGranted(provider) { return true }
         let alert = NSAlert()
         alert.messageText = "Send subtitle text to \(provider.displayName)?"
         alert.informativeText = """

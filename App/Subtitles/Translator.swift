@@ -133,9 +133,11 @@ struct SubtitleTranslator {
         let status: Int
         let body: String
         var retryable: Bool { status == 429 || status == 408 || status >= 500 }
+        // status 0 = local server not reachable (not retryable; the message says what to do).
         var errorDescription: String? {
             switch status {
             case 401, 403: return "The API key was rejected (HTTP \(status)). Check it in Settings → Subtitles."
+            case 0: return body
             case 404: return "Model not found (HTTP 404). Check the model name in Settings → Subtitles. \(body.prefix(300))"
             default: return "Translation service error HTTP \(status): \(body.prefix(400))"
             }
@@ -166,6 +168,21 @@ struct SubtitleTranslator {
                     ["role": "user", "content": prompt],
                 ],
             ]
+        case .ollama:
+            // Ollama's local server; an IP address, so App Transport Security allows plain HTTP.
+            request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/chat")!)
+            body = [
+                "model": model,
+                "stream": false,
+                "think": false,
+                "options": ["temperature": 0.2, "num_ctx": 8192],
+                "messages": [
+                    ["role": "system", "content": systemPrompt],
+                    ["role": "user", "content": prompt],
+                ],
+            ]
+        case .whisper:
+            throw SubtitleError("Whisper translation runs in the speech pipeline, not here.")
         case .gemini:
             let escaped = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
             request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(escaped):generateContent")!)
@@ -181,7 +198,12 @@ struct SubtitleTranslator {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let e as URLError where provider == .ollama && e.code == .cannotConnectToHost {
+            throw HTTPError(status: 0, body: "Ollama isn't running. Install it from ollama.com, open it, and run: ollama pull \(model)")
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw HTTPError(status: status, body: String(data: data, encoding: .utf8) ?? "")
@@ -198,6 +220,12 @@ struct SubtitleTranslator {
                 .joined()
         case .openai:
             text = ((json["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String
+        case .ollama:
+            // Drop any <think>…</think> block a reasoning model adds before its answer.
+            text = ((json["message"] as? [String: Any])?["content"] as? String)?
+                .replacingOccurrences(of: "(?s)<think>.*?</think>", with: "", options: .regularExpression)
+        case .whisper:
+            text = nil
         case .gemini:
             let parts = (((json["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]])
             text = parts?.compactMap { $0["text"] as? String }.joined()

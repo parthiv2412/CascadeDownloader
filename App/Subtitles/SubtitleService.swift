@@ -145,8 +145,41 @@ final class SubtitleService {
                 englishSRT = originalSRT
             } else if settings.translateToEnglish {
                 let provider = settings.translationProvider
-                if let key = APIKeys.key(for: provider), AIConsent.ensure(provider) {
-                    stage("Translating to English", 0)
+                let key = provider.isLocal ? "" : APIKeys.key(for: provider)
+                if provider == .whisper {
+                    // Offline: Whisper writes English straight from the audio. The Large v3 Turbo models
+                    // (both of Cascade's large choices) weren't trained to translate, so this pass uses
+                    // the original Large v3, compressed.
+                    stage("Loading translation model")
+                    try await transcriber.load(model: SpeechModels.translationModel) { p in
+                        Task { @MainActor in
+                            if p < 1 { item.subtitleStage = "Downloading translation model (one time)"; item.subtitleProgress = p }
+                        }
+                    }
+                    stage("Translating to English on this Mac", 0)
+                    let poller = Task { @MainActor in
+                        while !Task.isCancelled {
+                            item.subtitleProgress = speech.fraction
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                    }
+                    defer { poller.cancel() }
+                    let rawEnglish = try await transcriber.transcribe(samples, language: language,
+                                                                      prompt: settings.speechPrompt,
+                                                                      verbatim: settings.verbatimTranscripts,
+                                                                      task: .translate)
+                    let (english, _) = SubtitleCleaner.clean(rawEnglish, audioDuration: duration, language: "en",
+                                                             verbatim: settings.verbatimTranscripts)
+                    if english.isEmpty {
+                        warning = "Whisper couldn't make an English translation of this video."
+                    } else {
+                        let url = base.appendingPathExtension("en.srt")
+                        try SRT.write(english, to: url)
+                        files.append(url.lastPathComponent)
+                        englishSRT = url
+                    }
+                } else if let key, AIConsent.ensure(provider) {
+                    stage(provider == .ollama ? "Translating to English on this Mac" : "Translating to English", 0)
                     let translator = SubtitleTranslator(provider: provider, apiKey: key,
                                                         model: settings.translationModel(for: provider),
                                                         sourceLanguage: language,
@@ -161,7 +194,7 @@ final class SubtitleService {
                     files.append(url.lastPathComponent)
                     englishSRT = url
                 } else {
-                    warning = APIKeys.key(for: provider) == nil
+                    warning = key == nil
                         ? "No \(provider.displayName) API key, so the English translation was skipped (Settings → Subtitles)."
                         : "You didn't allow sending subtitle text to \(provider.displayName), so the English translation was skipped."
                 }

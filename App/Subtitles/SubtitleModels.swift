@@ -26,14 +26,23 @@ struct SubtitleError: LocalizedError {
 /// Translation service the user picks in Settings.
 enum TranslationProvider: String, CaseIterable, Identifiable, Codable {
     case anthropic, openai, gemini
+    /// Offline: Whisper translates the speech straight to English on this Mac.
+    case whisper
+    /// Offline: a local model served by Ollama (ollama.com) on this Mac.
+    case ollama
 
     var id: String { rawValue }
+
+    /// Runs on this Mac: no API key, no consent prompt, nothing leaves the computer.
+    var isLocal: Bool { self == .whisper || self == .ollama }
 
     var displayName: String {
         switch self {
         case .anthropic: "Claude (Anthropic)"
         case .openai: "OpenAI GPT"
         case .gemini: "Google Gemini"
+        case .whisper: "Whisper on this Mac (offline)"
+        case .ollama: "Ollama on this Mac (offline)"
         }
     }
 
@@ -42,6 +51,9 @@ enum TranslationProvider: String, CaseIterable, Identifiable, Codable {
         case .anthropic: "claude-sonnet-5-5"
         case .openai: "gpt-5"
         case .gemini: "gemini-2.5-flash"
+        case .whisper: ""
+        // An "abliterated" (refusal-free) Qwen 3; any model pulled into Ollama works.
+        case .ollama: "huihui_ai/qwen3-abliterated:14b"
         }
     }
 
@@ -50,6 +62,8 @@ enum TranslationProvider: String, CaseIterable, Identifiable, Codable {
         case .anthropic: "console.anthropic.com → API Keys"
         case .openai: "platform.openai.com → API keys"
         case .gemini: "aistudio.google.com → Get API key"
+        case .whisper: ""
+        case .ollama: ""
         }
     }
 }
