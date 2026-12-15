@@ -113,12 +113,18 @@ final class Transcriber: @unchecked Sendable {
     static let verbatimStylePrompt =
         "Uh, um, yeah. Oh my God. Fuck, shit, damn. Mm, ah, ah. Like, you know, I- I mean, fuckin' hell."
 
+    /// Japanese version: moans, breaths, fillers and explicit words written out plainly, so Whisper keeps
+    /// them instead of tidying the speech or writing masked forms like "ち〇ぽ" learned from censored captions.
+    static let verbatimStylePromptJapanese =
+        "あっ、あっ…んっ、はぁ、はぁ。えっと、うん。気持ちいい、もっと。やばい、イクっ、イっちゃう。ちんぽ、おまんこ、おっぱい、エッチしよ。"
+
     /// Builds the decoder prompt: the user's own words (names, slang, spellings) plus, for English in
     /// verbatim mode, the uncensored style example. Kept short so it never crowds out the audio.
     func promptTokens(userPrompt: String, language: String, verbatim: Bool) -> [Int]? {
         guard let tokenizer = pipe?.tokenizer else { return nil }
         var parts: [String] = []
         if verbatim, language == "en" { parts.append(Self.verbatimStylePrompt) }
+        if verbatim, language == "ja" { parts.append(Self.verbatimStylePromptJapanese) }
         let user = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !user.isEmpty { parts.append(user) }
         guard !parts.isEmpty else { return nil }

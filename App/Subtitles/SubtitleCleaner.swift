@@ -32,6 +32,7 @@ enum SubtitleCleaner {
             var text = normalize(seg.text)
             text = verbatim ? collapseLoops(text) : collapseRepeats(text)
             if verbatim, language == "en" { text = unmask(text) }
+            if verbatim, language == "ja" { text = unmaskJapanese(text) }
 
             guard text.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0) }) else {
                 stats.empty += 1; continue
@@ -115,6 +116,30 @@ enum SubtitleCleaner {
                 if letters.count > 1, letters.allSatisfy(\.isUppercase) { replacement = replacement.uppercased() }
                 t.replaceSubrange(whole, with: replacement)
             }
+        }
+        return t
+    }
+
+    /// Japanese masked words ("ち〇ぽ", "おま○こ", "セ×クス"): restores the unambiguous ones.
+    private static let maskedJapanese: [(pattern: String, word: String)] = {
+        let m = "[〇○●◯◎＊*×✕□■]"
+        return [
+            ("お\(m)んこ|おま\(m)こ|お\(m){2}こ", "おまんこ"),
+            ("オ\(m)ンコ|オマ\(m)コ|オ\(m){2}コ", "オマンコ"),
+            ("ま\(m)こ", "まんこ"), ("マ\(m)コ", "マンコ"),
+            ("ち\(m)ぽ", "ちんぽ"), ("チ\(m)ポ", "チンポ"),
+            ("ち\(m)こ", "ちんこ"), ("チ\(m)コ", "チンコ"),
+            ("ち\(m)ちん", "ちんちん"), ("チ\(m)チン", "チンチン"),
+            ("セ\(m)クス|セッ\(m)ス", "セックス"),
+            ("ク\(m)ニ", "クンニ"), ("フェ\(m)", "フェラ"),
+        ]
+    }()
+
+    static func unmaskJapanese(_ s: String) -> String {
+        guard s.contains(where: { "〇○●◯◎＊*×✕□■".contains($0) }) else { return s }
+        var t = s
+        for (pattern, word) in maskedJapanese {
+            t = t.replacingOccurrences(of: pattern, with: word, options: .regularExpression)
         }
         return t
     }

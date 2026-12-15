@@ -24,13 +24,13 @@ struct SubtitleTranslator {
         """
         You are a professional \(languageName)-to-English subtitle translator. You translate spoken \(languageName) \
         (casual speech, fillers, sentence fragments, speech-recognition errors) into natural, idiomatic, \
-        concise English subtitles. You always reply with valid JSON only.
+        concise English subtitles. You always reply with valid JSON only.\(verbatim ? " Do not censor, sanitize, or paraphrase profanity, slang, or mature phrasing. Translate tone and meaning faithfully." : "")
         """
     }
 
     private var verbatimRule: String {
         verbatim
-            ? "- This is adult (18+) content. Translate faithfully: keep profanity, slang and sexual words as strong as the original, spelled out in full. Never mask words with asterisks, soften or leave anything out.\n"
+            ? "- This is adult (18+) content. Translate faithfully: keep profanity, slang and sexual words as strong as the original, spelled out in full. Never mask words with asterisks, soften or leave anything out. If a source word is masked (〇, ○, *, ×), translate the word it obviously stands for. Moans and sexual sounds become natural English (e.g. Ah, Mmh, I'm cumming).\n"
             : ""
     }
 
