@@ -8,10 +8,14 @@ import Foundation
 /// 4. Transcribe on the Mac, clean up, save `video.<lang>.srt` and `video.<lang>.txt`
 /// 5. Translate to English with Claude / GPT / Gemini, save `video.en.srt`
 /// 6. Merge both as soft subtitle tracks into the video (English on by default)
+///
+/// "English only" jobs skip 1–4: they translate the `video.<lang>.srt` already next to the video.
 final class SubtitleService {
     private weak var manager: DownloadManager?
     private let transcriber = Transcriber()
     private var waiting: [UUID] = []
+    /// Queued jobs that only make the English subtitles from an existing .srt.
+    private var englishOnly: Set<UUID> = []
     private var current: (id: UUID, task: Task<Void, Never>)?
 
     init(manager: DownloadManager) {
@@ -28,10 +32,38 @@ final class SubtitleService {
         current?.id == id || waiting.contains(id)
     }
 
-    func enqueue(_ item: DownloadItem) {
+    /// The non-English subtitles already next to the video (e.g. `video.ja.srt`) and their language code.
+    static func sourceSubtitles(for record: DownloadRecord) -> (url: URL, language: String)? {
+        let video = record.fileURL
+        let base = video.deletingPathExtension()
+        let folder = video.deletingLastPathComponent()
+        let fm = FileManager.default
+        if let language = record.subtitleLanguage, language != "en" {
+            let url = base.appendingPathExtension("\(language).srt")
+            if fm.fileExists(atPath: url.path) { return (url, language) }
+        }
+        // Otherwise look for video.<code>.srt on disk (made earlier, or by another tool).
+        let prefix = base.lastPathComponent + "."
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return nil }
+        for name in names.sorted() where name.hasPrefix(prefix) && name.lowercased().hasSuffix(".srt") {
+            let code = String(name.dropFirst(prefix.count).dropLast(4)).lowercased()
+            guard code != "en", (2...3).contains(code.count), code.allSatisfy(\.isLetter) else { continue }
+            return (folder.appendingPathComponent(name), code)
+        }
+        return nil
+    }
+
+    /// `englishOnly`: translate the existing subtitles to English without transcribing again.
+    func enqueue(_ item: DownloadItem, englishOnly onlyEnglish: Bool = false) {
         guard Self.canTranscribe(item.record), !isQueuedOrRunning(item.id) else { return }
+        if onlyEnglish {
+            guard Self.sourceSubtitles(for: item.record) != nil else { return }
+            englishOnly.insert(item.id)
+        } else {
+            englishOnly.remove(item.id)
+        }
         waiting.append(item.id)
-        item.subtitleStage = "Waiting for subtitles"
+        item.subtitleStage = onlyEnglish ? "Waiting for English subtitles" : "Waiting for subtitles"
         item.subtitleProgress = nil
         startNext()
     }
@@ -42,6 +74,7 @@ final class SubtitleService {
             current?.task.cancel()
         } else {
             waiting.removeAll { $0 == item.id }
+            englishOnly.remove(item.id)
             item.subtitleStage = nil
             item.subtitleProgress = nil
         }
@@ -51,9 +84,10 @@ final class SubtitleService {
         guard current == nil, let manager else { return }
         while let id = waiting.first {
             waiting.removeFirst()
+            let onlyEnglish = englishOnly.remove(id) != nil
             guard let item = manager.items.first(where: { $0.id == id }) else { continue }
             let task = Task { @MainActor [weak self] in
-                await self?.run(item)
+                await self?.run(item, englishOnly: onlyEnglish)
                 self?.current = nil
                 self?.startNext()
             }
@@ -65,7 +99,7 @@ final class SubtitleService {
     // MARK: - The job
 
     @MainActor
-    private func run(_ item: DownloadItem) async {
+    private func run(_ item: DownloadItem, englishOnly onlyEnglish: Bool = false) async {
         guard let manager else { return }
         let settings = manager.settings
         let video = item.record.fileURL
@@ -74,6 +108,10 @@ final class SubtitleService {
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Creating subtitles")
         defer { ProcessInfo.processInfo.endActivity(activity) }
+        if onlyEnglish {
+            await runEnglishOnly(item)
+            return
+        }
 
         func stage(_ text: String, _ progress: Double? = nil) {
             item.subtitleStage = text
@@ -144,60 +182,11 @@ final class SubtitleService {
             if language == "en" {
                 englishSRT = originalSRT
             } else if settings.translateToEnglish {
-                let provider = settings.translationProvider
-                let key = provider.isLocal ? "" : APIKeys.key(for: provider)
-                if provider == .whisper {
-                    // Offline: Whisper writes English straight from the audio. The Large v3 Turbo models
-                    // (both of Cascade's large choices) weren't trained to translate, so this pass uses
-                    // the original Large v3, compressed.
-                    stage("Loading translation model")
-                    try await transcriber.load(model: SpeechModels.translationModel) { p in
-                        Task { @MainActor in
-                            if p < 1 { item.subtitleStage = "Downloading translation model (one time)"; item.subtitleProgress = p }
-                        }
-                    }
-                    stage("Translating to English on this Mac", 0)
-                    let poller = Task { @MainActor in
-                        while !Task.isCancelled {
-                            item.subtitleProgress = speech.fraction
-                            try? await Task.sleep(nanoseconds: 500_000_000)
-                        }
-                    }
-                    defer { poller.cancel() }
-                    let rawEnglish = try await transcriber.transcribe(samples, language: language,
-                                                                      prompt: settings.speechPrompt,
-                                                                      verbatim: settings.verbatimTranscripts,
-                                                                      task: .translate)
-                    let (english, _) = SubtitleCleaner.clean(rawEnglish, audioDuration: duration, language: "en",
-                                                             verbatim: settings.verbatimTranscripts)
-                    if english.isEmpty {
-                        warning = "Whisper couldn't make an English translation of this video."
-                    } else {
-                        let url = base.appendingPathExtension("en.srt")
-                        try SRT.write(english, to: url)
-                        files.append(url.lastPathComponent)
-                        englishSRT = url
-                    }
-                } else if let key, AIConsent.ensure(provider) {
-                    stage(provider == .ollama ? "Translating to English on this Mac" : "Translating to English", 0)
-                    let translator = SubtitleTranslator(provider: provider, apiKey: key,
-                                                        model: settings.translationModel(for: provider),
-                                                        sourceLanguage: language,
-                                                        verbatim: settings.verbatimTranscripts)
-                    let english = try await translator.translate(
-                        cues.map(\.text),
-                        progress: { p in Task { @MainActor in item.subtitleProgress = p } },
-                        log: { line in NSLog("Cascade subtitles: \(line)") }
-                    )
-                    let url = base.appendingPathExtension("en.srt")
-                    try SRT.write(zip(cues, english).map { Cue(start: $0.start, end: $0.end, text: $1) }, to: url)
-                    files.append(url.lastPathComponent)
-                    englishSRT = url
-                } else {
-                    warning = key == nil
-                        ? "No \(provider.displayName) API key, so the English translation was skipped (Settings → Subtitles)."
-                        : "You didn't allow sending subtitle text to \(provider.displayName), so the English translation was skipped."
-                }
+                let english = try await makeEnglish(cues, language: language, base: base, settings: settings,
+                                                    item: item, audio: { (samples, duration) }, stage: stage)
+                englishSRT = english.url
+                warning = english.warning
+                if let url = english.url { files.append(url.lastPathComponent) }
             }
 
             // 6. Merge into the video
@@ -227,6 +216,132 @@ final class SubtitleService {
             item.subtitleStage = nil
             item.subtitleProgress = nil
             item.record.errorMessage = "Subtitles: \(error.localizedDescription)"
+        }
+        manager.markDirty()
+    }
+
+    /// Step 5: writes `video.en.srt` and returns it, or a note saying why there's no English.
+    /// Whisper translates from the audio; the other choices translate the subtitle lines.
+    @MainActor
+    private func makeEnglish(_ cues: [Cue], language: String, base: URL, settings: AppSettings, item: DownloadItem,
+                             audio: () async throws -> (samples: [Float], duration: Double),
+                             stage: (String, Double?) -> Void) async throws -> (url: URL?, warning: String?) {
+        let provider = settings.translationProvider
+        let key = provider.isLocal ? "" : APIKeys.key(for: provider)
+        let url = base.appendingPathExtension("en.srt")
+        if provider == .whisper {
+            // Offline: Whisper writes English straight from the audio. The Large v3 Turbo models
+            // (both of Cascade's large choices) weren't trained to translate, so this pass uses
+            // the original Large v3, compressed.
+            let (samples, duration) = try await audio()
+            stage("Loading translation model", nil)
+            try await transcriber.load(model: SpeechModels.translationModel) { p in
+                Task { @MainActor in
+                    if p < 1 { item.subtitleStage = "Downloading translation model (one time)"; item.subtitleProgress = p }
+                }
+            }
+            stage("Translating to English on this Mac", 0)
+            let speech = transcriber
+            let poller = Task { @MainActor in
+                while !Task.isCancelled {
+                    item.subtitleProgress = speech.fraction
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            defer { poller.cancel() }
+            let rawEnglish = try await transcriber.transcribe(samples, language: language,
+                                                              prompt: settings.speechPrompt,
+                                                              verbatim: settings.verbatimTranscripts,
+                                                              task: .translate)
+            let (english, _) = SubtitleCleaner.clean(rawEnglish, audioDuration: duration, language: "en",
+                                                     verbatim: settings.verbatimTranscripts)
+            guard !english.isEmpty else { return (nil, "Whisper couldn't make an English translation of this video.") }
+            try SRT.write(english, to: url)
+            return (url, nil)
+        }
+        guard let key else {
+            return (nil, "No \(provider.displayName) API key, so the English translation was skipped (Settings → Subtitles).")
+        }
+        guard AIConsent.ensure(provider) else {
+            return (nil, "You didn't allow sending subtitle text to \(provider.displayName), so the English translation was skipped.")
+        }
+        stage(provider == .ollama ? "Translating to English on this Mac" : "Translating to English", 0)
+        let translator = SubtitleTranslator(provider: provider, apiKey: key,
+                                            model: settings.translationModel(for: provider),
+                                            sourceLanguage: language,
+                                            verbatim: settings.verbatimTranscripts)
+        let english = try await translator.translate(
+            cues.map(\.text),
+            progress: { p in Task { @MainActor in item.subtitleProgress = p } },
+            log: { line in NSLog("Cascade subtitles: \(line)") }
+        )
+        try SRT.write(zip(cues, english).map { Cue(start: $0.start, end: $0.end, text: $1) }, to: url)
+        return (url, nil)
+    }
+
+    /// Makes only `video.en.srt` from the subtitles already next to the video (e.g. `video.ja.srt`),
+    /// keeping their timings, then merges both tracks into the video. No transcription.
+    @MainActor
+    private func runEnglishOnly(_ item: DownloadItem) async {
+        guard let manager else { return }
+        let settings = manager.settings
+        let video = item.record.fileURL
+        let base = video.deletingPathExtension()
+
+        func stage(_ text: String, _ progress: Double? = nil) {
+            item.subtitleStage = text
+            item.subtitleProgress = progress
+        }
+
+        do {
+            guard let source = Self.sourceSubtitles(for: item.record) else {
+                throw SubtitleError("No subtitle file to translate was found next to the video. Create subtitles first.")
+            }
+            stage("Reading \(source.url.lastPathComponent)")
+            let cues = SRT.parse(try String(contentsOf: source.url, encoding: .utf8))
+            guard !cues.isEmpty else { throw SubtitleError("\(source.url.lastPathComponent) has no subtitles in it.") }
+            let language = source.language
+            let languageName = Languages.name(language)
+
+            let english = try await makeEnglish(cues, language: language, base: base, settings: settings, item: item,
+                                                audio: {
+                                                    stage("Extracting audio", 0)
+                                                    return try await AudioExtractor.extract(url: video) { p in
+                                                        Task { @MainActor in
+                                                            if item.subtitleStage == "Extracting audio" { item.subtitleProgress = p }
+                                                        }
+                                                    }
+                                                }, stage: stage)
+            var warning = english.warning
+            if let englishSRT = english.url {
+                if settings.embedSubtitles {
+                    guard let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else {
+                        throw DownloadError.ffmpegMissing
+                    }
+                    stage("Merging subtitles into the video")
+                    let tracks: [(url: URL, language: String, title: String)] = [
+                        (englishSRT, "en", "English"), (source.url, language, languageName),
+                    ]
+                    warning = try await SubtitleMuxer.embed(tracks, into: video, ffmpeg: ffmpeg,
+                                                            logURL: DownloadManager.ffmpegLogURL(for: item.id))
+                }
+                var files = item.record.subtitleFiles ?? [source.url.lastPathComponent]
+                if !files.contains(englishSRT.lastPathComponent) { files.append(englishSRT.lastPathComponent) }
+                item.record.subtitleFiles = files
+                item.record.subtitleLanguage = language
+                Notifier.notify(title: "English subtitles ready",
+                                body: "\(item.record.fileName) — from \(languageName)", fileURL: video)
+            }
+            item.record.errorMessage = warning
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+        } catch is CancellationError {
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+        } catch {
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+            item.record.errorMessage = "English subtitles: \(error.localizedDescription)"
         }
         manager.markDirty()
     }

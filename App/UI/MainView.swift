@@ -303,6 +303,12 @@ struct DownloadTable: View {
                 Button(subtitleCandidates.contains { $0.record.subtitleFiles != nil } ? "Create Subtitles Again" : "Create Subtitles") {
                     subtitleCandidates.forEach { manager.createSubtitles($0) }
                 }
+                let englishCandidates = subtitleCandidates.filter { SubtitleService.sourceSubtitles(for: $0.record) != nil }
+                if !englishCandidates.isEmpty {
+                    Button("Regenerate English Subtitles Only") {
+                        englishCandidates.forEach { manager.createEnglishSubtitles($0) }
+                    }
+                }
             } else {
                 Button("Cancel Subtitles") { busy.forEach { manager.cancelSubtitles($0) } }
             }
