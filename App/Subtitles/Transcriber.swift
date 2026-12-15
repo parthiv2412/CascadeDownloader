@@ -104,7 +104,28 @@ final class Transcriber: @unchecked Sendable {
         return language
     }
 
-    func transcribe(_ samples: [Float], language: String) async throws -> [RawSegment] {
+    /// Style example for English verbatim mode. Whisper copies the style of its prompt, so showing it
+    /// uncensored words, fillers and sounds stops it writing "f***", "[ __ ]" or tidying speech up.
+    /// (Whisper learned the masking from censored captions in its training data; it has no filter.)
+    static let verbatimStylePrompt =
+        "Uh, um, yeah. Oh my God. Fuck, shit, damn. Mm, ah, ah. Like, you know, I- I mean, fuckin' hell."
+
+    /// Builds the decoder prompt: the user's own words (names, slang, spellings) plus, for English in
+    /// verbatim mode, the uncensored style example. Kept short so it never crowds out the audio.
+    func promptTokens(userPrompt: String, language: String, verbatim: Bool) -> [Int]? {
+        guard let tokenizer = pipe?.tokenizer else { return nil }
+        var parts: [String] = []
+        if verbatim, language == "en" { parts.append(Self.verbatimStylePrompt) }
+        let user = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !user.isEmpty { parts.append(user) }
+        guard !parts.isEmpty else { return nil }
+        let tokens = tokenizer.encode(text: " " + parts.joined(separator: " "))
+            .filter { $0 < tokenizer.specialTokens.specialTokenBegin }
+        // Whisper allows about 224 prompt tokens; keep the most recent part, like OpenAI's reference code.
+        return tokens.isEmpty ? nil : Array(tokens.suffix(200))
+    }
+
+    func transcribe(_ samples: [Float], language: String, prompt: String = "", verbatim: Bool = true) async throws -> [RawSegment] {
         guard let pipe else { throw SubtitleError("Speech model isn't loaded.") }
         cancelRequested = false
 
@@ -113,15 +134,23 @@ final class Transcriber: @unchecked Sendable {
         opts.language = language
         opts.detectLanguage = false
         opts.usePrefillPrompt = true
+        // Full temperature ladder 0, 0.2 … 1.0 (OpenAI's reference and Buzz): when a window decodes
+        // badly it is retried hotter instead of being dropped.
         opts.temperature = 0
-        opts.temperatureFallbackCount = 3
+        opts.temperatureIncrementOnFallback = 0.2
+        opts.temperatureFallbackCount = 5
         opts.skipSpecialTokens = true
         opts.withoutTimestamps = false
         opts.wordTimestamps = false
+        // No word is ever suppressed: only the blank-at-start guard stays on.
+        opts.suppressTokens = []
+        opts.suppressBlank = true
+        opts.promptTokens = promptTokens(userPrompt: prompt, language: language, verbatim: verbatim)
         // Whisper's standard guards against looping / low-confidence / silent windows.
         opts.compressionRatioThreshold = 2.4
         opts.logProbThreshold = -1.0
-        opts.noSpeechThreshold = 0.6
+        // Verbatim mode keeps whispered and breathy speech, which Whisper often rates as "no speech".
+        opts.noSpeechThreshold = verbatim ? 0.8 : 0.6
         // Voice-activity-based chunking: splits long audio at silences instead of fixed 30 s windows.
         opts.chunkingStrategy = .vad
 

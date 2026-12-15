@@ -320,6 +320,13 @@ private struct SubtitleSettings: View {
                 }
                 Text("The model downloads once the first time you create subtitles (Large v3 Turbo is about 1.6 GB) and is kept in ~/Library/Application Support/Cascade Downloader/models. The spoken language is detected automatically.")
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle("Verbatim transcripts (no censoring)", isOn: $manager.settings.verbatimTranscripts)
+                Text("Writes every word exactly as spoken, including swearing and explicit language, fillers and repeated sounds, and keeps quiet or whispered lines. Turn off for tidier subtitles.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("Words to help recognition", text: $manager.settings.speechPrompt,
+                          prompt: Text("Names, slang or spellings, e.g. Parthiv, Ahmedabad"))
+                Text("Optional. Whisper uses these to spell names and unusual words the way you write them.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("English translation") {

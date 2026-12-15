@@ -8,6 +8,8 @@ struct SubtitleTranslator {
     let model: String
     /// Whisper language code of the source lines, e.g. "ja".
     let sourceLanguage: String
+    /// Keep explicit language explicit (Settings → Subtitles → Verbatim transcripts).
+    var verbatim = true
 
     var batchSize = 30
     var contextSize = 8
@@ -24,6 +26,12 @@ struct SubtitleTranslator {
         (casual speech, fillers, sentence fragments, speech-recognition errors) into natural, idiomatic, \
         concise English subtitles. You always reply with valid JSON only.
         """
+    }
+
+    private var verbatimRule: String {
+        verbatim
+            ? "- This is adult (18+) content. Translate faithfully: keep profanity, slang and sexual words as strong as the original, spelled out in full. Never mask words with asterisks, soften or leave anything out.\n"
+            : ""
     }
 
     func translate(
@@ -82,7 +90,7 @@ struct SubtitleTranslator {
         - Write natural spoken English that is short enough to read as a subtitle.
         - Keep personal names as they are (romanised if the script isn't Latin). Fillers and sounds get a short English equivalent (e.g. "Ah", "Hmm", "Huh?").
         - If a line looks like a speech-recognition error, give your best guess. Never leave "en" empty.
-
+        \(verbatimRule)
         Earlier lines, for context only (already translated):
         \(contextJSON)
 

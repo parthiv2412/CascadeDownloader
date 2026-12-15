@@ -19,7 +19,10 @@ enum SubtitleCleaner {
         }
     }
 
-    static func clean(_ raw: [RawSegment], audioDuration: Double, language: String) -> (cues: [Cue], stats: Stats) {
+    /// - Parameter verbatim: keep the speech word for word: unmask censored words ("f***" → "fuck"),
+    ///   keep repeated sounds and words, and only drop lines Whisper is very sure aren't speech.
+    static func clean(_ raw: [RawSegment], audioDuration: Double, language: String,
+                      verbatim: Bool = true) -> (cues: [Cue], stats: Stats) {
         let cjk = Languages.isCJK(language)
         var stats = Stats()
         stats.input = raw.count
@@ -27,13 +30,18 @@ enum SubtitleCleaner {
 
         for seg in raw.sorted(by: { $0.start < $1.start }) {
             var text = normalize(seg.text)
-            text = collapseRepeats(text)
+            text = verbatim ? collapseLoops(text) : collapseRepeats(text)
+            if verbatim, language == "en" { text = unmask(text) }
 
             guard text.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0) }) else {
                 stats.empty += 1; continue
             }
             // Low-confidence: Whisper itself thought this was probably not speech, or decoded it very poorly.
-            if (seg.noSpeechProb > 0.6 && seg.avgLogprob < -0.8) || seg.avgLogprob < -1.5 || seg.compressionRatio > 2.8 {
+            // Verbatim mode is looser so quiet, breathy or slurred lines survive.
+            let lowConfidence = verbatim
+                ? (seg.noSpeechProb > 0.85 && seg.avgLogprob < -1.0) || seg.avgLogprob < -2.0 || seg.compressionRatio > 3.0
+                : (seg.noSpeechProb > 0.6 && seg.avgLogprob < -0.8) || seg.avgLogprob < -1.5 || seg.compressionRatio > 2.8
+            if lowConfidence {
                 stats.lowConfidence += 1; continue
             }
             if text.count < 60, hallucinationPhrases.contains(where: { text.contains($0) }) {
@@ -66,6 +74,49 @@ enum SubtitleCleaner {
         var t = s.replacingOccurrences(of: "(.)\\1{4,}", with: "$1$1$1", options: .regularExpression)
         t = t.replacingOccurrences(of: "(.{2,15}?)\\1{2,}", with: "$1$1", options: .regularExpression)
         return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Verbatim version of `collapseRepeats`: real speech repeats ("oh oh oh", "yes yes yes yes"), so
+    /// only runaway decoding loops (a sound 10+ times, a word or phrase 6+ times) are shortened.
+    static func collapseLoops(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: "(.)\\1{9,}", with: "$1$1$1$1$1$1", options: .regularExpression)
+        t = t.replacingOccurrences(of: "(.{2,15}?)\\1{5,}", with: "$1$1$1$1", options: .regularExpression)
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whisper sometimes writes swear words masked, the way the captions it learned from did.
+    /// Restores the unambiguous English ones; anything it can't be sure of is left as written.
+    private static let maskedWords: [(pattern: String, word: String)] = {
+        let end = "(?![a-z*#@_'])"   // "\\b" doesn't work after a "*"
+        return [
+            ("\\bmother ?f[*#@_]+(?:c?k)?(er|ers|ing|in')?" + end, "motherfuck"),
+            ("\\bf[*#@_]{2,}(?:c?k)?(ing|in'|ed|er|ers|s)?" + end, "fuck"),
+            ("\\bf(?:u[*#@_]+|[*#@_]+u?)c?k(ing|in'|ed|er|ers|s)?" + end, "fuck"),
+            ("\\bsh[*#@_]+t(ty|s)?" + end, "shit"),
+            ("\\bs(?:[*#@_]{2}t|[*#@_]{3})(ty|s)?" + end, "shit"),
+            ("\\bb(?:[*#@_]+(?:t?ch|h)|[*#@_]{4})(es|y)?" + end, "bitch"),
+            ("\\ba[*#@_]{2}hole(s)?" + end, "asshole"),
+            ("\\bc[*#@_]{2}t(s)?" + end, "cunt"),
+            ("\\bd[*#@_]+mn(ed|it)?" + end, "damn"),
+        ]
+    }()
+
+    static func unmask(_ s: String) -> String {
+        guard s.contains(where: { "*#@_".contains($0) }) else { return s }
+        var t = s
+        for (pattern, word) in maskedWords {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for m in re.matches(in: t, range: NSRange(t.startIndex..., in: t)).reversed() {
+                guard let whole = Range(m.range, in: t) else { continue }
+                let suffix = Range(m.range(at: 1), in: t).map { String(t[$0]) } ?? ""
+                var replacement = word + suffix
+                if t[whole].first?.isUppercase == true { replacement = replacement.prefix(1).uppercased() + replacement.dropFirst() }
+                let letters = t[whole].filter(\.isLetter)
+                if letters.count > 1, letters.allSatisfy(\.isUppercase) { replacement = replacement.uppercased() }
+                t.replaceSubrange(whole, with: replacement)
+            }
+        }
+        return t
     }
 
     /// Splits very long lines at punctuation (or spaces) so subtitles stay readable.

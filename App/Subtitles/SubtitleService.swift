@@ -5,7 +5,7 @@ import Foundation
 /// 1. Extract the audio (16 kHz mono) — AVFoundation
 /// 2. Load Whisper (downloaded once into Cascade's own folder)
 /// 3. Detect the spoken language
-/// 4. Transcribe on the Mac, clean up, save `video.<lang>.srt`
+/// 4. Transcribe on the Mac, clean up, save `video.<lang>.srt` and `video.<lang>.txt`
 /// 5. Translate to English with Claude / GPT / Gemini, save `video.en.srt`
 /// 6. Merge both as soft subtitle tracks into the video (English on by default)
 final class SubtitleService {
@@ -116,19 +116,27 @@ final class SubtitleService {
             }
             let raw: [RawSegment]
             do {
-                raw = try await transcriber.transcribe(samples, language: language)
+                raw = try await transcriber.transcribe(samples, language: language,
+                                                     prompt: settings.speechPrompt,
+                                                     verbatim: settings.verbatimTranscripts)
                 poller.cancel()
             } catch {
                 poller.cancel()
                 throw error
             }
             stage("Cleaning up subtitles")
-            let (cues, _) = SubtitleCleaner.clean(raw, audioDuration: duration, language: language)
+            let (cues, _) = SubtitleCleaner.clean(raw, audioDuration: duration, language: language,
+                                                  verbatim: settings.verbatimTranscripts)
             guard !cues.isEmpty else { throw SubtitleError("No speech was recognised in this video.") }
 
             let originalSRT = base.appendingPathExtension("\(language).srt")
             try SRT.write(cues, to: originalSRT)
             var files = [originalSRT.lastPathComponent]
+            // Plain-text transcript too (like Buzz's TXT export), one line per subtitle.
+            let transcript = base.appendingPathExtension("\(language).txt")
+            try cues.map(\.text).joined(separator: "\n").appending("\n")
+                .write(to: transcript, atomically: true, encoding: .utf8)
+            files.append(transcript.lastPathComponent)
             var warning: String?
 
             // 5. English
@@ -141,7 +149,8 @@ final class SubtitleService {
                     stage("Translating to English", 0)
                     let translator = SubtitleTranslator(provider: provider, apiKey: key,
                                                         model: settings.translationModel(for: provider),
-                                                        sourceLanguage: language)
+                                                        sourceLanguage: language,
+                                                        verbatim: settings.verbatimTranscripts)
                     let english = try await translator.translate(
                         cues.map(\.text),
                         progress: { p in Task { @MainActor in item.subtitleProgress = p } },

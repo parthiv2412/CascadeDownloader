@@ -192,6 +192,11 @@ struct AppSettings: Codable, Equatable {
     var translateToEnglish = true
     /// Merge the subtitles into the video as soft tracks (the .srt files are always kept).
     var embedSubtitles = true
+    /// Word-for-word transcripts: never mask or soften profanity or explicit speech, keep fillers,
+    /// moans and repeated words, and keep quiet or breathy lines instead of dropping them.
+    var verbatimTranscripts = true
+    /// Optional words or names that help Whisper spell things right (Buzz's "initial prompt").
+    var speechPrompt = ""
 
     func translationModel(for provider: TranslationProvider) -> String {
         let value = translationModels[provider.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -203,6 +208,7 @@ struct AppSettings: Codable, Equatable {
         case showDialogForBrowserDownloads, clipboardMonitoring, clipboardExtensions, maxRetries
         case ffmpegPathOverride, embedMetadata
         case whisperModel, translationProvider, translationModels, translateToEnglish, embedSubtitles
+        case verbatimTranscripts, speechPrompt
     }
 }
 
@@ -227,6 +233,8 @@ extension AppSettings {
         translationModels = try c.decodeIfPresent([String: String].self, forKey: .translationModels) ?? translationModels
         translateToEnglish = try c.decodeIfPresent(Bool.self, forKey: .translateToEnglish) ?? translateToEnglish
         embedSubtitles = try c.decodeIfPresent(Bool.self, forKey: .embedSubtitles) ?? embedSubtitles
+        verbatimTranscripts = try c.decodeIfPresent(Bool.self, forKey: .verbatimTranscripts) ?? verbatimTranscripts
+        speechPrompt = try c.decodeIfPresent(String.self, forKey: .speechPrompt) ?? speechPrompt
     }
 }
 
