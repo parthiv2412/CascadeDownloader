@@ -55,14 +55,40 @@ final class SubtitleService {
     }
 
     /// The .srt files next to the video as tracks: English first (on by default), then the original language.
-    static func subtitleTracks(for record: DownloadRecord) -> [(url: URL, language: String, title: String)] {
+    /// - Parameters:
+    ///   - language: the original language when the job knows it (an English video then gets only its
+    ///     English track); otherwise it's found from the saved language or the files on disk.
+    ///   - includeEnglish: false when this job couldn't make English, so an older `video.en.srt` isn't used.
+    static func subtitleTracks(for record: DownloadRecord, language: String? = nil,
+                               includeEnglish: Bool = true) -> [(url: URL, language: String, title: String)] {
         var tracks: [(url: URL, language: String, title: String)] = []
-        let english = record.fileURL.deletingPathExtension().appendingPathExtension("en.srt")
-        if FileManager.default.fileExists(atPath: english.path) { tracks.append((english, "en", "English")) }
-        if let source = sourceSubtitles(for: record) {
+        let base = record.fileURL.deletingPathExtension()
+        let fm = FileManager.default
+        let english = base.appendingPathExtension("en.srt")
+        if includeEnglish, fm.fileExists(atPath: english.path) { tracks.append((english, "en", "English")) }
+        if let language {
+            let original = base.appendingPathExtension("\(language).srt")
+            if language != "en", fm.fileExists(atPath: original.path) {
+                tracks.append((original, language, Languages.name(language)))
+            }
+        } else if let source = sourceSubtitles(for: record) {
             tracks.append((source.url, source.language, Languages.name(source.language)))
         }
         return tracks
+    }
+
+    /// The one merge step every job ends with: puts `tracks` into the video, replacing all of its old
+    /// subtitle tracks (video and audio are copied, not re-encoded). Returns a note if the format can't hold them.
+    @MainActor
+    private func mergeIntoVideo(_ item: DownloadItem, tracks: [(url: URL, language: String, title: String)]) async throws -> String? {
+        guard !tracks.isEmpty, let manager else { return nil }
+        guard let ffmpeg = FFmpegLocator.find(override: manager.settings.ffmpegPathOverride) else {
+            throw DownloadError.ffmpegMissing
+        }
+        item.subtitleStage = "Merging subtitles into the video"
+        item.subtitleProgress = nil
+        return try await SubtitleMuxer.embed(tracks, into: item.record.fileURL, ffmpeg: ffmpeg,
+                                             logURL: DownloadManager.ffmpegLogURL(for: item.id))
     }
 
     /// `.englishOnly`: translate the existing subtitles to English without transcribing again.
@@ -137,7 +163,8 @@ final class SubtitleService {
         }
 
         do {
-            guard let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else {
+            // Check for ffmpeg up front so a long transcription doesn't fail at the merge step.
+            guard FFmpegLocator.find(override: settings.ffmpegPathOverride) != nil else {
                 throw DownloadError.ffmpegMissing
             }
 
@@ -209,12 +236,9 @@ final class SubtitleService {
 
             // 6. Merge into the video
             if settings.embedSubtitles {
-                stage("Merging subtitles into the video")
-                var tracks: [(url: URL, language: String, title: String)] = []
-                if let englishSRT { tracks.append((englishSRT, "en", "English")) }
-                if language != "en" { tracks.append((originalSRT, language, languageName)) }
-                if let note = try await SubtitleMuxer.embed(tracks, into: video, ffmpeg: ffmpeg,
-                                                            logURL: DownloadManager.ffmpegLogURL(for: item.id)) {
+                let tracks = Self.subtitleTracks(for: item.record, language: language,
+                                                 includeEnglish: englishSRT != nil)
+                if let note = try await mergeIntoVideo(item, tracks: tracks) {
                     warning = [warning, note].compactMap { $0 }.joined(separator: " ")
                 }
             }
@@ -304,15 +328,9 @@ final class SubtitleService {
         guard let manager else { return }
         let video = item.record.fileURL
         do {
-            guard let ffmpeg = FFmpegLocator.find(override: manager.settings.ffmpegPathOverride) else {
-                throw DownloadError.ffmpegMissing
-            }
             let tracks = Self.subtitleTracks(for: item.record)
             guard !tracks.isEmpty else { throw SubtitleError("No .srt files were found next to the video.") }
-            item.subtitleStage = "Merging subtitles into the video"
-            item.subtitleProgress = nil
-            let note = try await SubtitleMuxer.embed(tracks, into: video, ffmpeg: ffmpeg,
-                                                     logURL: DownloadManager.ffmpegLogURL(for: item.id))
+            let note = try await mergeIntoVideo(item, tracks: tracks)
             var files = item.record.subtitleFiles ?? []
             for track in tracks where !files.contains(track.url.lastPathComponent) {
                 files.append(track.url.lastPathComponent)
@@ -372,15 +390,8 @@ final class SubtitleService {
             var warning = english.warning
             if let englishSRT = english.url {
                 if settings.embedSubtitles {
-                    guard let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else {
-                        throw DownloadError.ffmpegMissing
-                    }
-                    stage("Merging subtitles into the video")
-                    let tracks: [(url: URL, language: String, title: String)] = [
-                        (englishSRT, "en", "English"), (source.url, language, languageName),
-                    ]
-                    warning = try await SubtitleMuxer.embed(tracks, into: video, ffmpeg: ffmpeg,
-                                                            logURL: DownloadManager.ffmpegLogURL(for: item.id))
+                    let note = try await mergeIntoVideo(item, tracks: Self.subtitleTracks(for: item.record, language: language))
+                    warning = [warning, note].compactMap { $0 }.joined(separator: " ")
                 }
                 var files = item.record.subtitleFiles ?? [source.url.lastPathComponent]
                 if !files.contains(englishSRT.lastPathComponent) { files.append(englishSRT.lastPathComponent) }

@@ -379,7 +379,7 @@ private struct SubtitleSettings: View {
 
             Section("Output") {
                 Toggle("Merge subtitles into the video as tracks", isOn: $manager.settings.embedSubtitles)
-                Text("English is turned on by default; the original language is a second track. Switch tracks in QuickTime (View → Subtitles), IINA or VLC. The .srt files are always kept next to the video.")
+                Text("After every subtitle job, the new subtitles replace any subtitle tracks already in the video. English is turned on by default; the original language is a second track. Switch tracks in QuickTime (View → Subtitles), IINA or VLC. The .srt files are always kept next to the video.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
