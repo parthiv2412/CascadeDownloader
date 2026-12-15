@@ -658,7 +658,12 @@ final class DownloadManager: SegmentedDownloadDelegate {
 
     /// Translates the existing subtitles (e.g. `video.ja.srt`) to English without transcribing again.
     func createEnglishSubtitles(_ item: DownloadItem) {
-        subtitles.enqueue(item, englishOnly: true)
+        subtitles.enqueue(item, job: .englishOnly)
+    }
+
+    /// Merges the .srt files next to the video into it, replacing its old subtitle tracks.
+    func mergeSubtitles(_ item: DownloadItem) {
+        subtitles.enqueue(item, job: .mergeOnly)
     }
 
     func cancelSubtitles(_ item: DownloadItem) {

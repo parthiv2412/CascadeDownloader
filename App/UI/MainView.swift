@@ -309,6 +309,12 @@ struct DownloadTable: View {
                         englishCandidates.forEach { manager.createEnglishSubtitles($0) }
                     }
                 }
+                let mergeCandidates = subtitleCandidates.filter { !SubtitleService.subtitleTracks(for: $0.record).isEmpty }
+                if !mergeCandidates.isEmpty {
+                    Button("Merge Subtitles into Video (Replace Old)") {
+                        mergeCandidates.forEach { manager.mergeSubtitles($0) }
+                    }
+                }
             } else {
                 Button("Cancel Subtitles") { busy.forEach { manager.cancelSubtitles($0) } }
             }

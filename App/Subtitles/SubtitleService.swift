@@ -14,8 +14,9 @@ final class SubtitleService {
     private weak var manager: DownloadManager?
     private let transcriber = Transcriber()
     private var waiting: [UUID] = []
-    /// Queued jobs that only make the English subtitles from an existing .srt.
-    private var englishOnly: Set<UUID> = []
+    /// What a queued job does (anything not listed is a full subtitle job).
+    enum Job { case full, englishOnly, mergeOnly }
+    private var jobs: [UUID: Job] = [:]
     private var current: (id: UUID, task: Task<Void, Never>)?
 
     init(manager: DownloadManager) {
@@ -53,17 +54,33 @@ final class SubtitleService {
         return nil
     }
 
-    /// `englishOnly`: translate the existing subtitles to English without transcribing again.
-    func enqueue(_ item: DownloadItem, englishOnly onlyEnglish: Bool = false) {
-        guard Self.canTranscribe(item.record), !isQueuedOrRunning(item.id) else { return }
-        if onlyEnglish {
-            guard Self.sourceSubtitles(for: item.record) != nil else { return }
-            englishOnly.insert(item.id)
-        } else {
-            englishOnly.remove(item.id)
+    /// The .srt files next to the video as tracks: English first (on by default), then the original language.
+    static func subtitleTracks(for record: DownloadRecord) -> [(url: URL, language: String, title: String)] {
+        var tracks: [(url: URL, language: String, title: String)] = []
+        let english = record.fileURL.deletingPathExtension().appendingPathExtension("en.srt")
+        if FileManager.default.fileExists(atPath: english.path) { tracks.append((english, "en", "English")) }
+        if let source = sourceSubtitles(for: record) {
+            tracks.append((source.url, source.language, Languages.name(source.language)))
         }
+        return tracks
+    }
+
+    /// `.englishOnly`: translate the existing subtitles to English without transcribing again.
+    /// `.mergeOnly`: put the .srt files next to the video into it, replacing its old subtitle tracks.
+    func enqueue(_ item: DownloadItem, job: Job = .full) {
+        guard Self.canTranscribe(item.record), !isQueuedOrRunning(item.id) else { return }
+        switch job {
+        case .full: break
+        case .englishOnly: guard Self.sourceSubtitles(for: item.record) != nil else { return }
+        case .mergeOnly: guard !Self.subtitleTracks(for: item.record).isEmpty else { return }
+        }
+        jobs[item.id] = job
         waiting.append(item.id)
-        item.subtitleStage = onlyEnglish ? "Waiting for English subtitles" : "Waiting for subtitles"
+        switch job {
+        case .full: item.subtitleStage = "Waiting for subtitles"
+        case .englishOnly: item.subtitleStage = "Waiting for English subtitles"
+        case .mergeOnly: item.subtitleStage = "Waiting to merge subtitles"
+        }
         item.subtitleProgress = nil
         startNext()
     }
@@ -74,7 +91,7 @@ final class SubtitleService {
             current?.task.cancel()
         } else {
             waiting.removeAll { $0 == item.id }
-            englishOnly.remove(item.id)
+            jobs[item.id] = nil
             item.subtitleStage = nil
             item.subtitleProgress = nil
         }
@@ -84,10 +101,10 @@ final class SubtitleService {
         guard current == nil, let manager else { return }
         while let id = waiting.first {
             waiting.removeFirst()
-            let onlyEnglish = englishOnly.remove(id) != nil
+            let job = jobs.removeValue(forKey: id) ?? .full
             guard let item = manager.items.first(where: { $0.id == id }) else { continue }
             let task = Task { @MainActor [weak self] in
-                await self?.run(item, englishOnly: onlyEnglish)
+                await self?.run(item, job: job)
                 self?.current = nil
                 self?.startNext()
             }
@@ -99,7 +116,7 @@ final class SubtitleService {
     // MARK: - The job
 
     @MainActor
-    private func run(_ item: DownloadItem, englishOnly onlyEnglish: Bool = false) async {
+    private func run(_ item: DownloadItem, job: Job = .full) async {
         guard let manager else { return }
         let settings = manager.settings
         let video = item.record.fileURL
@@ -108,9 +125,10 @@ final class SubtitleService {
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Creating subtitles")
         defer { ProcessInfo.processInfo.endActivity(activity) }
-        if onlyEnglish {
-            await runEnglishOnly(item)
-            return
+        switch job {
+        case .full: break
+        case .englishOnly: await runEnglishOnly(item); return
+        case .mergeOnly: await runMergeOnly(item); return
         }
 
         func stage(_ text: String, _ progress: Double? = nil) {
@@ -279,6 +297,45 @@ final class SubtitleService {
         return (url, nil)
     }
 
+    /// Merges the .srt files next to the video into it (even with the "merge" setting off),
+    /// replacing every subtitle track it already has. Video and audio are copied, not re-encoded.
+    @MainActor
+    private func runMergeOnly(_ item: DownloadItem) async {
+        guard let manager else { return }
+        let video = item.record.fileURL
+        do {
+            guard let ffmpeg = FFmpegLocator.find(override: manager.settings.ffmpegPathOverride) else {
+                throw DownloadError.ffmpegMissing
+            }
+            let tracks = Self.subtitleTracks(for: item.record)
+            guard !tracks.isEmpty else { throw SubtitleError("No .srt files were found next to the video.") }
+            item.subtitleStage = "Merging subtitles into the video"
+            item.subtitleProgress = nil
+            let note = try await SubtitleMuxer.embed(tracks, into: video, ffmpeg: ffmpeg,
+                                                     logURL: DownloadManager.ffmpegLogURL(for: item.id))
+            var files = item.record.subtitleFiles ?? []
+            for track in tracks where !files.contains(track.url.lastPathComponent) {
+                files.append(track.url.lastPathComponent)
+            }
+            item.record.subtitleFiles = files
+            if item.record.subtitleLanguage == nil {
+                item.record.subtitleLanguage = tracks.first { $0.language != "en" }?.language ?? "en"
+            }
+            item.record.errorMessage = note
+            if note == nil {
+                Notifier.notify(title: "Subtitles merged",
+                                body: "\(item.record.fileName) — \(tracks.map(\.title).joined(separator: " + "))",
+                                fileURL: video)
+            }
+        } catch is CancellationError {
+        } catch {
+            item.record.errorMessage = "Merge subtitles: \(error.localizedDescription)"
+        }
+        item.subtitleStage = nil
+        item.subtitleProgress = nil
+        manager.markDirty()
+    }
+
     /// Makes only `video.en.srt` from the subtitles already next to the video (e.g. `video.ja.srt`),
     /// keeping their timings, then merges both tracks into the video. No transcription.
     @MainActor
@@ -383,6 +440,12 @@ enum SubtitleMuxer {
         let tagLog = logURL?.deletingPathExtension().appendingPathExtension("subtitles.log")
         switch await FFmpegJob.run(executable: ffmpeg, arguments: args, logURL: tagLog) {
         case .success:
+            // Only replace the video with a real file; a missing or empty output keeps the original.
+            let size = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int64) ?? 0
+            guard size > 0 else {
+                try? FileManager.default.removeItem(at: output)
+                throw SubtitleError("Merging made an empty file, so the video was left unchanged. The .srt files are saved next to it.")
+            }
             _ = try FileManager.default.replaceItemAt(video, withItemAt: output)
             return nil
         case .failure(let error):
