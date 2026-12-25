@@ -17,7 +17,9 @@ protocol SegmentedDownloadDelegate: AnyObject {
 ///   until the end.
 /// * Progress per range is reported so the manager can persist it and resume
 ///   after a pause, crash or reboot.
-/// * Failed ranges are retried with exponential backoff.
+/// * Failed ranges are retried with exponential backoff; ones that made progress straight away.
+/// * Connections that slow to a trickle are replaced, and servers that refuse extra
+///   connections get fewer.
 final class SegmentedDownload: NSObject, URLSessionDataDelegate {
 
     struct Snapshot {
@@ -45,6 +47,14 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
     private var stopped = false
     private var finished = false
     private var lastReport = Date.distantPast
+    /// Bytes each running connection has received.
+    private var connectionBytes: [ObjectIdentifier: Int64] = [:]
+    private lazy var stalls = StallDetector<ObjectIdentifier>(connections: record.maxConnections, total: totalReceived)
+    private var totalReceived: Int64 { segments.reduce(0) { $0 + $1.received } }
+    private var watchdog: DispatchSourceTimer?
+    /// How many connections the server seems to allow right now.
+    private var allowedConnections = Int.max
+    private var lastRefusal = Date.distantPast
 
     /// Smallest range worth giving its own connection.
     private let minSegmentSize: Int64 = 512 * 1024
@@ -79,6 +89,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
                 entry.session.invalidateAndCancel()
             }
             running.removeAll()
+            watchdog?.cancel()
             try? fileHandle?.synchronize()
             try? fileHandle?.close()
             fileHandle = nil
@@ -126,7 +137,32 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
             return
         }
         fillConnections()
+        startWatchdog()
         report(force: true)
+    }
+
+    /// Every few seconds: replaces stuck connections and tries one more after a refusal.
+    private func startWatchdog() {
+        guard !singleStream, !stopped, !finished else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let interval = StallDetector<ObjectIdentifier>.interval
+        _ = stalls // starts counting now
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.stopped, !self.finished, !self.singleStream else { return }
+            if self.globalLimiter.isLimited || self.localLimiter.isLimited {
+                self.stalls.reset(total: self.totalReceived) // slow on purpose
+            } else {
+                for key in self.stalls.check(self.connectionBytes, total: self.totalReceived) { self.running[key]?.task.cancel() }
+            }
+            if self.allowedConnections < self.record.maxConnections, Date().timeIntervalSince(self.lastRefusal) > 10 {
+                self.allowedConnections += 1
+                self.lastRefusal = Date()
+                self.fillConnections()
+            }
+        }
+        timer.resume()
+        watchdog = timer
     }
 
     private func planSegments() -> [Segment] {
@@ -151,7 +187,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
     /// Starts connections for unfinished ranges, then splits big ranges to use spare slots.
     private func fillConnections() {
         guard !stopped, !finished else { return }
-        let limit = singleStream ? 1 : max(1, record.maxConnections)
+        let limit = singleStream ? 1 : max(1, min(record.maxConnections, allowedConnections))
 
         for index in segments.indices where running.count < limit {
             if !segments[index].isDone && !segmentIsBusy(index) {
@@ -200,7 +236,8 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
         } else {
             let seg = segments[index]
             request.setValue("bytes=\(seg.next)-\(seg.end)", forHTTPHeaderField: "Range")
-            if let etag = record.etag {
+            // Servers must ignore ranges for weak ETags in If-Range, which would leave one connection.
+            if let etag = record.etag, !etag.hasPrefix("W/") {
                 request.setValue(etag, forHTTPHeaderField: "If-Range")
             } else if let modified = record.lastModified {
                 request.setValue(modified, forHTTPHeaderField: "If-Range")
@@ -210,6 +247,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
         let session = makeSession()
         let task = session.dataTask(with: request)
         running[ObjectIdentifier(task)] = (task, session, index)
+        connectionBytes[ObjectIdentifier(task)] = 0
         task.resume()
     }
 
@@ -259,6 +297,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
             return
         }
         segments[index].received += Int64(writable)
+        connectionBytes[ObjectIdentifier(dataTask), default: 0] += Int64(writable)
 
         if !singleStream && segments[index].isDone {
             // This range is complete (it may have been shortened by a split).
@@ -281,6 +320,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let key = ObjectIdentifier(task)
+        let gained = connectionBytes.removeValue(forKey: key) ?? 0
         guard let entry = running.removeValue(forKey: key) else {
             session.finishTasksAndInvalidate()
             return
@@ -315,13 +355,23 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
             return
         }
 
+        // Refused while other connections work: the server wants fewer of them. The range
+        // is picked up again when one of the others finishes.
+        if let status, [403, 429, 503, 509].contains(status), !running.isEmpty,
+           status != 403 || totalReceived > 0 {
+            allowedConnections = running.count
+            lastRefusal = Date()
+            return
+        }
+
         // Permanent client errors: give up straight away.
         if let status, (400..<500).contains(status), status != 408, status != 429 {
             fail(DownloadError.httpStatus(status))
             return
         }
 
-        let attempts = (retryCount[index] ?? 0) + 1
+        // Only failures in a row without any data count towards giving up.
+        let attempts = gained > 0 && !singleStream ? 0 : (retryCount[index] ?? 0) + 1
         retryCount[index] = attempts
         if attempts > maxRetries {
             let finalError: Error
@@ -338,7 +388,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
         // If other connections are still working, let them absorb this range instead of
         // hammering the server; otherwise retry after a backoff.
         waitingRetry.insert(index)
-        let backoff = min(30, pow(2, Double(attempts - 1)))
+        let backoff = attempts == 0 ? 0.3 : min(30, pow(2, Double(attempts - 1)))
         queue.asyncAfter(deadline: .now() + backoff) { [weak self] in
             guard let self, !self.stopped, !self.finished else { return }
             self.waitingRetry.remove(index)
@@ -366,6 +416,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
     private func complete() {
         guard !finished else { return }
         finished = true
+        watchdog?.cancel()
         try? fileHandle?.synchronize()
         try? fileHandle?.close()
         fileHandle = nil
@@ -385,6 +436,7 @@ final class SegmentedDownload: NSObject, URLSessionDataDelegate {
     private func fail(_ error: Error) {
         guard !finished else { return }
         finished = true
+        watchdog?.cancel()
         for entry in running.values {
             entry.task.cancel()
             entry.session.invalidateAndCancel()

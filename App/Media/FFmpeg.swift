@@ -119,6 +119,10 @@ final class FFmpegJob {
             guard let self else { return }
             self.stdoutPipe.fileHandleForReading.readabilityHandler = nil
             self.stderrPipe.fileHandleForReading.readabilityHandler = nil
+            // The reason for a failure is often in the last lines, which may not have been read yet.
+            if let rest = try? self.stderrPipe.fileHandleForReading.readToEnd(), !rest.isEmpty {
+                self.consumeStderr(String(decoding: rest, as: UTF8.self))
+            }
             let result: Result<Void, Error>
             self.lock.lock()
             let stopped = self.stopRequested

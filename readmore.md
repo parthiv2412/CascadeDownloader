@@ -154,6 +154,8 @@ Progress is saved per part. You can pause, quit Cascade, lose your connection or
 
 Failed parts are retried automatically, waiting a little longer each time (5 retries by default). Logins work because the extension passes on the browser's cookies.
 
+Connections that get stuck are replaced, and a part that is interrupted continues from where it stopped. If a server only allows a few connections, Cascade uses fewer for that download. Video streams (HLS) work the same way.
+
 **To set:** Settings → Connections → **Connections per download** (1–32) and **Retries per part**. Some servers limit or block more than about 8 connections. To change one download, use the **Connections** stepper in the download dialog.
 
 ### Categories and folders

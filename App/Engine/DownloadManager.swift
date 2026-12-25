@@ -260,7 +260,8 @@ final class DownloadManager: SegmentedDownloadDelegate {
 
     @discardableResult
     func add(_ draft: AddDraft, startNow: Bool = true) -> DownloadItem {
-        var record = DownloadRecord(url: draft.url, fileName: draft.fileName, directory: draft.directory)
+        var record = DownloadRecord(url: draft.url, fileName: unusedName(draft.fileName, in: draft.directory),
+                                    directory: draft.directory)
         record.categoryID = draft.categoryID
         record.queueID = draft.queueID ?? mainQueue.id
         record.kind = draft.kind
@@ -291,6 +292,21 @@ final class DownloadManager: SegmentedDownloadDelegate {
             }
         }
         return item
+    }
+
+    /// Two unfinished downloads must not share a name: they'd write to the same partial file.
+    private func unusedName(_ name: String, in directory: String) -> String {
+        let taken = Set(items.filter { $0.record.status != .completed }.map { $0.record.fileURL.path.lowercased() })
+        let folder = URL(fileURLWithPath: directory)
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        var candidate = name
+        var n = 1
+        while taken.contains(folder.appendingPathComponent(candidate).path.lowercased()) {
+            candidate = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
+            n += 1
+        }
+        return candidate
     }
 
     func resume(_ item: DownloadItem) {
@@ -476,7 +492,9 @@ final class DownloadManager: SegmentedDownloadDelegate {
     @MainActor
     private func startFile(_ item: DownloadItem) async throws {
         guard let url = URL(string: item.record.url) else { throw DownloadError.badURL }
-        let probe = try await HTTPProbe.probe(url, record: item.record, session: probeSession)
+        let probe = try await HTTPProbe.retrying {
+            try await HTTPProbe.probe(url, record: item.record, session: probeSession)
+        }
         try Task.checkCancellation()
 
         var record = item.record
@@ -511,7 +529,9 @@ final class DownloadManager: SegmentedDownloadDelegate {
         guard let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else {
             throw DownloadError.ffmpegMissing
         }
-        let info = try await MediaInspector.inspect(item.record, session: probeSession)
+        let info = try await HTTPProbe.retrying {
+            try await MediaInspector.inspect(item.record, session: probeSession)
+        }
         try Task.checkCancellation()
 
         if info.kind == .file {

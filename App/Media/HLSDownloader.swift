@@ -6,7 +6,8 @@ import Foundation
 /// It rewrites the playlists to point at the local files and returns the local playlist;
 /// FFmpeg then only reads local files to decrypt (AES-128) and merge them. This avoids
 /// servers that accept browsers and URLSession but block FFmpeg's own HTTP client, and
-/// it makes stream downloads faster and resumable (finished segments are kept).
+/// it makes stream downloads faster and resumable (finished segments are kept). Every
+/// connection is separate (see SegmentFetcher), and stuck ones are replaced.
 final class HLSDownloader {
     struct Progress {
         var completed: Int
@@ -36,6 +37,12 @@ final class HLSDownloader {
     private var total = 0
     private var bytes: Int64 = 0
     private var lastReport = Date.distantPast
+    /// Segments still to fetch, last one first.
+    private var waiting: [Pending] = []
+    /// Connections fetching a segment right now.
+    private var busy = 0
+    /// The server has sent some of the stream, so a 403 isn't about access to it.
+    private var anyArrived = false
 
     init(record: DownloadRecord, workDir: URL, connections: Int, maxRetries: Int, limiter: SpeedLimiter) {
         self.record = record
@@ -50,7 +57,6 @@ final class HLSDownloader {
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 30
-        config.httpMaximumConnectionsPerHost = self.connections
         session = URLSession(configuration: config)
     }
 
@@ -289,82 +295,131 @@ final class HLSDownloader {
 
     // MARK: - Downloading
 
+    /// A segment waiting to be fetched, with what earlier attempts achieved.
+    private struct Pending {
+        let job: Job
+        var partial = SegmentFetcher.Partial()
+        /// Failures in a row without receiving anything.
+        var attempts = 0
+        /// Bytes the whole download had received when this segment was last refused.
+        var bytesWhenRefused: Int64 = -1
+
+        var partFile: URL { job.file.appendingPathExtension("part") }
+    }
+
     private func download(_ jobs: [Job]) async throws {
         let fm = FileManager.default
         // Finished files are kept between attempts, so a resumed download skips them.
         let pending = jobs.filter { !fm.fileExists(atPath: $0.file.path) }
-        let alreadyDone = jobs.count - pending.count
         let existingBytes = jobs.filter { fm.fileExists(atPath: $0.file.path) }.reduce(Int64(0)) { sum, job in
             sum + ((try? fm.attributesOfItem(atPath: job.file.path)[.size] as? Int64) ?? 0)
         }
-        lock.lock()
-        total = jobs.count
-        completed = alreadyDone
-        bytes = existingBytes
-        lock.unlock()
+        lock.withLock {
+            total = jobs.count
+            completed = jobs.count - pending.count
+            bytes = existingBytes
+            waiting = pending.reversed().map { Pending(job: $0) }
+            busy = 0
+        }
         report(force: true)
 
+        let fetchers = (0..<min(connections, pending.count)).map { _ in
+            SegmentFetcher(limiter: limiter) { [weak self] count in self?.received(count) }
+        }
+        defer { fetchers.forEach { $0.invalidate() } }
+
         try await withThrowingTaskGroup(of: Void.self) { group in
-            var iterator = pending.makeIterator()
-            for _ in 0..<min(connections, pending.count) {
-                if let job = iterator.next() {
-                    group.addTask { try await self.fetch(job) }
-                }
+            for fetcher in fetchers {
+                group.addTask { try await self.work(with: fetcher) }
             }
-            while try await group.next() != nil {
-                if let job = iterator.next() {
-                    group.addTask { try await self.fetch(job) }
-                }
-            }
+            let watchdog = Task { await self.replaceStalled(fetchers) }
+            defer { watchdog.cancel() }
+            try await group.waitForAll()
         }
         report(force: true)
     }
 
-    private func fetch(_ job: Job) async throws {
-        var attempt = 0
-        while true {
+    /// Fetches waiting segments over one connection until none are left.
+    private func work(with fetcher: SegmentFetcher) async throws {
+        while var item = lock.withLock({ () -> Pending? in
+            guard let next = waiting.popLast() else { return nil }
+            busy += 1
+            return next
+        }) {
             try Task.checkCancellation()
+            let before = item.partial.received
+            var failure: Error?
             do {
-                var request = RequestBuilder.request(for: job.url, record: record)
-                if let range = job.range {
-                    request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
-                }
-                let (temp, response) = try await session.download(for: request)
-                defer { try? FileManager.default.removeItem(at: temp) }
-
-                if let http = response as? HTTPURLResponse {
-                    if !(200..<300).contains(http.statusCode) {
-                        throw DownloadError.httpStatus(http.statusCode)
-                    }
-                    if job.range != nil && http.statusCode != 206 {
-                        throw DownloadError.notRangeable
-                    }
-                }
-                let size = (try? FileManager.default.attributesOfItem(atPath: temp.path)[.size] as? Int64) ?? 0
-                try? FileManager.default.removeItem(at: job.file)
-                try FileManager.default.moveItem(at: temp, to: job.file)
-
-                lock.lock()
-                completed += 1
-                bytes += size
-                lock.unlock()
-                report()
-
-                let delay = limiter.delay(for: Int(size))
-                if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
-                return
+                let request = RequestBuilder.request(for: item.job.url, record: record)
+                try await fetcher.fetch(request, range: item.job.range, to: item.partFile, partial: &item.partial)
+                try? FileManager.default.removeItem(at: item.job.file)
+                try FileManager.default.moveItem(at: item.partFile, to: item.job.file)
             } catch {
-                if Task.isCancelled { throw CancellationError() }
-                if case DownloadError.httpStatus(let code) = error, (400..<500).contains(code), code != 408, code != 429 {
-                    throw error
+                failure = error
+            }
+            let others = lock.withLock { () -> Int in
+                busy -= 1
+                if failure == nil { completed += 1 }
+                return busy
+            }
+            guard let failure else {
+                report()
+                continue
+            }
+
+            if Task.isCancelled { throw CancellationError() }
+            if case DownloadError.notRangeable = failure { throw failure }
+
+            var delay: Double
+            if case DownloadError.httpStatus(let code) = failure, [403, 429, 503, 509].contains(code), others > 0,
+               code != 403 || lock.withLock({ anyArrived }) {
+                // Probably too many connections for this server. Leave the segment to the
+                // others and rest this connection. It only counts as a failure if nothing
+                // at all has arrived since the last refusal (or for 403, always).
+                let now = lock.withLock { bytes }
+                if code == 403 || now <= item.bytesWhenRefused { item.attempts += 1 }
+                item.bytesWhenRefused = now
+                delay = 2
+            } else {
+                if case DownloadError.httpStatus(let code) = failure,
+                   (400..<500).contains(code), ![408, 416, 429].contains(code) { throw failure }
+                // Any progress means the server is alive, just slow or dropping connections.
+                item.attempts = item.partial.received > before ? 0 : item.attempts + 1
+                delay = item.attempts == 0 ? 0.3 : min(20, pow(2, Double(item.attempts - 1)))
+            }
+            if item.attempts > maxRetries { throw failure }
+            let retry = item
+            lock.withLock { waiting.append(retry) }
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+    }
+
+    /// Replaces connections that have slowed to a trickle while the others are fine.
+    private func replaceStalled(_ fetchers: [SegmentFetcher]) async {
+        struct Key: Hashable { let fetcher: Int, generation: Int }
+        var detector = StallDetector<Key>(connections: fetchers.count, total: lock.withLock { bytes })
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(StallDetector<Key>.interval * 1_000_000_000))
+            let total = lock.withLock { bytes }
+            if limiter.isLimited { detector.reset(total: total); continue } // slow on purpose
+            var counts: [Key: Int64] = [:]
+            for (index, fetcher) in fetchers.enumerated() {
+                if let activity = fetcher.activity {
+                    counts[Key(fetcher: index, generation: activity.generation)] = activity.bytes
                 }
-                if case DownloadError.notRangeable = error { throw error }
-                attempt += 1
-                if attempt > maxRetries { throw error }
-                let backoff = min(20.0, pow(2.0, Double(attempt - 1)))
-                try await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
+            }
+            for key in detector.check(counts, total: total) {
+                fetchers[key.fetcher].reconnect(generation: key.generation)
             }
         }
+    }
+
+    private func received(_ count: Int64) {
+        lock.withLock {
+            bytes += count
+            anyArrived = true
+        }
+        report()
     }
 
     private func report(force: Bool = false) {

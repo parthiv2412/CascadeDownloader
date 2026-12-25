@@ -41,7 +41,8 @@ final class SpeedLimiter {
         tokens = min(bytesPerSecond, tokens + elapsed * bytesPerSecond)
         tokens -= Double(count)
         if tokens >= 0 { return 0 }
-        return min(2.0, -tokens / bytesPerSecond)
+        // Long enough for the debt to be repaid, or the limit would be exceeded.
+        return min(10, -tokens / bytesPerSecond)
     }
 }
 

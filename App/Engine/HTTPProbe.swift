@@ -69,17 +69,42 @@ enum RequestBuilder {
 }
 
 enum HTTPProbe {
+    /// Repeats a first request that failed for a passing reason (busy server, dropped connection).
+    static func retrying<T>(_ attempts: Int = 3, _ work: () async throws -> T) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await work()
+            } catch {
+                attempt += 1
+                let passing: Bool
+                if case DownloadError.httpStatus(let code) = error {
+                    passing = [408, 429, 500, 502, 503, 504].contains(code)
+                } else {
+                    passing = [.timedOut, .networkConnectionLost].contains((error as? URLError)?.code)
+                }
+                if !passing || attempt > attempts || Task.isCancelled { throw error }
+                try await Task.sleep(nanoseconds: UInt64(pow(2, Double(attempt - 1)) * 1_000_000_000))
+            }
+        }
+    }
+
     /// Sends `GET` with `Range: bytes=0-0`. Servers that support ranges answer 206 with
     /// the full size in Content-Range; others answer 200 with the whole body (which we
     /// stop reading immediately). This is more reliable than HEAD.
-    static func probe(_ url: URL, record: DownloadRecord, session: URLSession) async throws -> ProbeResult {
+    static func probe(_ url: URL, record: DownloadRecord, session: URLSession,
+                      useRange: Bool = true) async throws -> ProbeResult {
         var request = RequestBuilder.request(for: url, record: record)
-        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        if useRange { request.setValue("bytes=0-0", forHTTPHeaderField: "Range") }
 
         let (bytes, response) = try await session.bytes(for: request)
         bytes.task.cancel()
 
         guard let http = response as? HTTPURLResponse else { throw DownloadError.other("Not an HTTP response.") }
+        if http.statusCode == 416 && useRange {
+            // Empty files have no byte 0; ask for the whole file instead.
+            return try await probe(url, record: record, session: session, useRange: false)
+        }
         guard (200..<300).contains(http.statusCode) else { throw DownloadError.httpStatus(http.statusCode) }
 
         let finalURL = http.url ?? url
@@ -127,7 +152,14 @@ enum HTTPProbe {
 
     /// Handles `filename*=UTF-8''name%20here.zip` and `filename="name.zip"`.
     static func parseContentDisposition(_ value: String) -> String? {
-        let parts = value.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        // Split at semicolons, except inside a quoted name.
+        var parts = [""]
+        var quoted = false
+        for ch in value {
+            if ch == "\"" { quoted.toggle() }
+            if ch == ";" && !quoted { parts.append("") } else { parts[parts.count - 1].append(ch) }
+        }
+        parts = parts.map { $0.trimmingCharacters(in: .whitespaces) }
         for part in parts where part.lowercased().hasPrefix("filename*=") {
             var v = String(part.dropFirst("filename*=".count))
             if let range = v.range(of: "''") { v = String(v[range.upperBound...]) }

@@ -5,6 +5,7 @@
 # - No --enable-gpl / --enable-nonfree, so the binary stays LGPL-2.1+.
 # - HTTPS uses Apple's Secure Transport (no OpenSSL needed).
 # - MP3 encoding uses LAME (LGPL), built statically here.
+# - DASH streams (.mpd) are read with the libxml2 that comes with macOS.
 # - Builds for the Mac you run it on (arm64 on Apple silicon). Set ARCH=x86_64 to override.
 #
 # Requirements: Xcode command line tools, and `brew install nasm pkg-config` (nasm only
@@ -18,7 +19,7 @@ FFMPEG_VERSION="${FFMPEG_VERSION:-7.1.1}"
 LAME_VERSION="3.100"
 ARCH="${ARCH:-$(uname -m)}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="$ROOT/vendor/ffmpeg/build"
+WORK="${WORK:-$ROOT/vendor/ffmpeg/build}"
 PREFIX="$WORK/prefix"
 OUT="$ROOT/vendor/ffmpeg/bin"
 JOBS="$(sysctl -n hw.ncpu)"
@@ -52,6 +53,19 @@ if [ ! -d "ffmpeg-$FFMPEG_VERSION" ]; then
   curl -L --fail -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
   tar xf ffmpeg.tar.xz
 fi
+# FFmpeg finds libxml2 (needed for DASH) through pkg-config; describe the macOS copy to it.
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+XML_VERSION="$(sed -n 's/.*LIBXML_DOTTED_VERSION "\(.*\)".*/\1/p' "$SDK/usr/include/libxml2/libxml/xmlversion.h")"
+mkdir -p "$PREFIX/lib/pkgconfig"
+cat > "$PREFIX/lib/pkgconfig/libxml-2.0.pc" <<PC
+Name: libXML
+Description: libxml2 from the macOS SDK
+Version: $XML_VERSION
+Libs: -lxml2
+Cflags: -I$SDK/usr/include/libxml2
+PC
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+
 pushd "ffmpeg-$FFMPEG_VERSION" >/dev/null
 make distclean >/dev/null 2>&1 || true
 ./configure \
@@ -66,6 +80,7 @@ make distclean >/dev/null 2>&1 || true
   --enable-securetransport \
   --enable-videotoolbox --enable-audiotoolbox \
   --enable-libmp3lame \
+  --enable-libxml2 --enable-demuxer=dash \
   --disable-sdl2 --disable-xlib --disable-libxcb
 make -j"$JOBS"
 cp ffmpeg "$OUT/ffmpeg"
