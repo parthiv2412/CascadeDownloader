@@ -93,6 +93,8 @@ struct DownloadRecord: Codable, Identifiable, Equatable {
     var subtitleLanguage: String?
     /// .srt files written next to the video.
     var subtitleFiles: [String]?
+    /// An English soundtrack from VoiceStudio has been added.
+    var dubbed: Bool?
 
     var maxConnections: Int = 8
     /// Bytes per second; 0 means no per-download limit.
@@ -197,6 +199,11 @@ struct AppSettings: Codable, Equatable {
     var verbatimTranscripts = true
     /// Optional words or names that help Whisper spell things right (Buzz's "initial prompt").
     var speechPrompt = ""
+    /// Voice for English dubs: a voice saved in VoiceStudio, empty for its included voice,
+    /// or `VoiceStudio.copySpeakers`.
+    var dubVoice = ""
+    /// Its name, shown in Settings while VoiceStudio is closed.
+    var dubVoiceName = ""
 
     func translationModel(for provider: TranslationProvider) -> String {
         let value = translationModels[provider.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -208,7 +215,7 @@ struct AppSettings: Codable, Equatable {
         case showDialogForBrowserDownloads, clipboardMonitoring, clipboardExtensions, maxRetries
         case ffmpegPathOverride, embedMetadata
         case whisperModel, translationProvider, translationModels, translateToEnglish, embedSubtitles
-        case verbatimTranscripts, speechPrompt
+        case verbatimTranscripts, speechPrompt, dubVoice, dubVoiceName
     }
 }
 
@@ -235,6 +242,8 @@ extension AppSettings {
         embedSubtitles = try c.decodeIfPresent(Bool.self, forKey: .embedSubtitles) ?? embedSubtitles
         verbatimTranscripts = try c.decodeIfPresent(Bool.self, forKey: .verbatimTranscripts) ?? verbatimTranscripts
         speechPrompt = try c.decodeIfPresent(String.self, forKey: .speechPrompt) ?? speechPrompt
+        dubVoice = try c.decodeIfPresent(String.self, forKey: .dubVoice) ?? dubVoice
+        dubVoiceName = try c.decodeIfPresent(String.self, forKey: .dubVoiceName) ?? dubVoiceName
     }
 }
 

@@ -37,6 +37,11 @@ New here? Read the **[User Guide (readmore.md)](readmore.md)**: installation, br
 - Saves `video.<language>.srt` and `video.en.srt` next to the video, and adds both to the video as subtitle tracks you can switch on and off, with English on by default. The video isn't re-encoded.
 - Turn it on in the download dialog, or right-click a finished video and choose **Create Subtitles**. The speech model (about 1.6 GB) downloads once into `~/Library/Application Support/Cascade Downloader/models`.
 
+**English dubbing** (needs the free [VoiceStudio](https://voicestudio.sh) app)
+- Right-click a finished video and choose **Dub into English**. VoiceStudio speaks the English subtitles on your Mac, over the original music and background sounds.
+- The dub is added as a second sound track, on by default. The original sound stays in the video, which isn't re-encoded.
+- Not in the App Store edition.
+
 ## Project layout
 
 ```
@@ -44,7 +49,7 @@ App/              macOS app (SwiftUI)
   Engine/         download engine, queues, persistence
   Media/          FFmpeg runner, stream inspection
   Support/        scheduler, clipboard, notifications, browser host installer
-  Subtitles/      speech-to-text, translation, subtitle tracks
+  Subtitles/      speech-to-text, translation, subtitle tracks, dubbing
   UI/             windows and settings
 NativeHost/       cascade-nmh: the native messaging host browsers launch
 SafariExtension/  Safari web extension handler (bundled inside the app)

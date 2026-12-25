@@ -301,6 +301,20 @@ Right-click a finished video → **Create Subtitles**. The Status column shows e
 
 To see the subtitles: QuickTime Player → **View → Subtitles**; in IINA or VLC use the **Subtitles** menu. English is on by default.
 
+### Dub a video into English
+
+This uses the free [VoiceStudio](https://voicestudio.sh) app, which runs on your Mac. Install it and open it once before you start.
+
+1. Right-click a finished video → **Dub into English (VoiceStudio)**. Cascade opens VoiceStudio by itself if it's closed.
+2. If the video has no subtitles yet, Cascade makes the original and English ones first, using your settings.
+3. The Status column shows each step. You get a notification when it's done.
+
+The English sound is added as a second sound track and plays by default. To hear the original, choose it in QuickTime Player → **View → Languages**, or the **Audio** menu in IINA or VLC. Subtitles and picture stay as they were. Dubbing again replaces the old dub. MP4, M4V, MOV and MKV can hold the extra track; for other formats Cascade saves the English sound next to the video as `video.en-dub.m4a`.
+
+To change the voice: Settings → Subtitles → **English dubbing (VoiceStudio)** → **Load My VoiceStudio Voices**, then pick one. One voice speaks every line, unless you choose to copy the voices in the video, which you should only do with those people's permission.
+
+Dubbing is slow: allow roughly 5–10 seconds for each subtitle line. The voice model that comes with VoiceStudio is licensed for non-commercial use.
+
 ### Keyboard shortcuts
 
 | Shortcut | Action |
@@ -337,6 +351,7 @@ Open Settings with ⌘, or the gear in the toolbar. Changes apply immediately.
 | Subtitles | Translate with | Claude (Anthropic) | Or OpenAI GPT, Google Gemini |
 | Subtitles | Model | claude-sonnet-5-5 / gpt-5 / gemini-2.5-flash | Change only if the service renames its models |
 | Subtitles | API key | — | Saved in the Keychain; **Remove** deletes it |
+| Subtitles | Voice (English dubbing) | VoiceStudio's included voice | Any voice saved in VoiceStudio |
 | Subtitles | Merge subtitles into the video as tracks | On | Off keeps only the `.srt` files |
 
 The toolbar has shortcuts to the most-used controls: **Scheduler** opens queues and schedules, and **Speed Limit** sets the speed cap.
@@ -374,6 +389,7 @@ Most messages appear in the Status column (hover for the full text) and in the b
 | Stuck on “Downloading speech model” | Check your internet connection; it continues when you try again. |
 | “No speech was recognised in this video” | The audio is silent or music only. |
 | Subtitles appear slightly early or late | Shift the timing in your player (IINA: Subtitles → Delay; VLC: Track Synchronization). |
+| “Dubbing needs the free VoiceStudio app” | Install VoiceStudio from [voicestudio.sh](https://voicestudio.sh), open it once, then try again. |
 | Scheduled queue didn't start | The Mac must be awake and Cascade running at the start time. Closing the window keeps Cascade running; quitting doesn't. |
 | Safari extension disappeared | Turn on **Develop → Allow Unsigned Extensions** again after restarting Safari. |
 | macOS says the app can't be opened | Right-click the app → **Open** (see [Install the app](#install-the-app)). |

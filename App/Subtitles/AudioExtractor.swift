@@ -22,7 +22,8 @@ enum AudioExtractor {
                 AVLinearPCMIsNonInterleaved: false,
             ]
             // Audio-mix output downmixes any channel layout to mono.
-            let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+            // Only the first track: a dubbed video also has an English one, which mustn't be mixed in.
+            let output = AVAssetReaderAudioMixOutput(audioTracks: [tracks[0]], audioSettings: settings)
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else { throw SubtitleError("Can't read this video's audio format.") }
             reader.add(output)

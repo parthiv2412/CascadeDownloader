@@ -666,6 +666,11 @@ final class DownloadManager: SegmentedDownloadDelegate {
         subtitles.enqueue(item, job: .mergeOnly)
     }
 
+    /// Adds an English soundtrack made by the VoiceStudio app on this Mac.
+    func dubIntoEnglish(_ item: DownloadItem) {
+        subtitles.enqueue(item, job: .dub)
+    }
+
     func cancelSubtitles(_ item: DownloadItem) {
         subtitles.cancel(item)
     }

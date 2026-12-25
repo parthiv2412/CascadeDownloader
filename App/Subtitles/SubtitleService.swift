@@ -15,7 +15,7 @@ final class SubtitleService {
     private let transcriber = Transcriber()
     private var waiting: [UUID] = []
     /// What a queued job does (anything not listed is a full subtitle job).
-    enum Job { case full, englishOnly, mergeOnly }
+    enum Job { case full, englishOnly, mergeOnly, dub }
     private var jobs: [UUID: Job] = [:]
     private var current: (id: UUID, task: Task<Void, Never>)?
 
@@ -93,10 +93,11 @@ final class SubtitleService {
 
     /// `.englishOnly`: translate the existing subtitles to English without transcribing again.
     /// `.mergeOnly`: put the .srt files next to the video into it, replacing its old subtitle tracks.
+    /// `.dub`: add an English soundtrack made by VoiceStudio (creates any missing subtitles first).
     func enqueue(_ item: DownloadItem, job: Job = .full) {
         guard Self.canTranscribe(item.record), !isQueuedOrRunning(item.id) else { return }
         switch job {
-        case .full: break
+        case .full, .dub: break
         case .englishOnly: guard Self.sourceSubtitles(for: item.record) != nil else { return }
         case .mergeOnly: guard !Self.subtitleTracks(for: item.record).isEmpty else { return }
         }
@@ -106,6 +107,7 @@ final class SubtitleService {
         case .full: item.subtitleStage = "Waiting for subtitles"
         case .englishOnly: item.subtitleStage = "Waiting for English subtitles"
         case .mergeOnly: item.subtitleStage = "Waiting to merge subtitles"
+        case .dub: item.subtitleStage = "Waiting for English dub"
         }
         item.subtitleProgress = nil
         startNext()
@@ -155,6 +157,11 @@ final class SubtitleService {
         case .full: break
         case .englishOnly: await runEnglishOnly(item); return
         case .mergeOnly: await runMergeOnly(item); return
+        case .dub:
+            #if !APPSTORE
+            await runDub(item)
+            #endif
+            return
         }
 
         func stage(_ text: String, _ progress: Double? = nil) {
@@ -353,6 +360,75 @@ final class SubtitleService {
         item.subtitleProgress = nil
         manager.markDirty()
     }
+
+    #if !APPSTORE
+    /// Adds an English soundtrack: the English subtitles spoken by VoiceStudio over the original
+    /// background sound. Creates the original and English subtitles first if they aren't there yet.
+    @MainActor
+    private func runDub(_ item: DownloadItem) async {
+        guard let manager else { return }
+        let settings = manager.settings
+        let video = item.record.fileURL
+        let english = video.deletingPathExtension().appendingPathExtension("en.srt")
+        let log = DownloadManager.ffmpegLogURL(for: item.id).deletingPathExtension().appendingPathExtension("dub.log")
+        var temporary: [URL] = []
+        defer {
+            temporary.forEach { try? FileManager.default.removeItem(at: $0) }
+            item.subtitleStage = nil
+            item.subtitleProgress = nil
+            manager.markDirty()
+        }
+
+        do {
+            guard let ffmpeg = FFmpegLocator.find(override: settings.ffmpegPathOverride) else { throw DownloadError.ffmpegMissing }
+            // Check for VoiceStudio before spending time on subtitles.
+            item.subtitleStage = "Starting VoiceStudio"
+            try await VoiceStudio.start()
+
+            if Self.sourceSubtitles(for: item.record) == nil {
+                await run(item, job: .full)
+                try Task.checkCancellation()
+                if item.record.subtitleLanguage == "en" { throw SubtitleError("This video is already in English.") }
+            }
+            guard let source = Self.sourceSubtitles(for: item.record) else {
+                throw SubtitleError(item.record.errorMessage ?? "The subtitles couldn't be made.")
+            }
+            if !FileManager.default.fileExists(atPath: english.path) {
+                await runEnglishOnly(item)
+                try Task.checkCancellation()
+                guard FileManager.default.fileExists(atPath: english.path) else {
+                    throw SubtitleError(item.record.errorMessage ?? "The English subtitles couldn't be made.")
+                }
+            }
+            let spoken = SRT.parse(try String(contentsOf: source.url, encoding: .utf8))
+            let wanted = SRT.parse(try String(contentsOf: english, encoding: .utf8))
+
+            item.subtitleStage = "Reading the video's sound"
+            item.subtitleProgress = nil
+            let audio = try await DubMuxer.originalAudio(of: video, ffmpeg: ffmpeg, logURL: log)
+            temporary.append(audio)
+            let dub = try await VoiceStudio.dub(audio: audio, source: spoken, language: source.language, english: wanted,
+                                                voice: settings.dubVoice) { text, progress in
+                item.subtitleStage = text
+                item.subtitleProgress = progress
+            }
+            temporary.append(dub)
+
+            item.subtitleStage = "Adding the English sound to the video"
+            item.subtitleProgress = nil
+            let separate = try await DubMuxer.add(dub, to: video, ffmpeg: ffmpeg, logURL: log)
+            if let separate, !(item.record.subtitleFiles ?? []).contains(separate) {
+                item.record.subtitleFiles = (item.record.subtitleFiles ?? []) + [separate]
+            }
+            item.record.dubbed = true
+            item.record.errorMessage = separate.map { "This video format can't hold a second sound track, so the English sound was saved as \($0)." }
+            Notifier.notify(title: "English dub ready", body: item.record.fileName, fileURL: video)
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled { item.record.errorMessage = "English dub: \(error.localizedDescription)" }
+        }
+    }
+    #endif
 
     /// Makes only `video.en.srt` from the subtitles already next to the video (e.g. `video.ja.srt`),
     /// keeping their timings, then merges both tracks into the video. No transcription.

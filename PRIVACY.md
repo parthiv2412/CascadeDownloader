@@ -1,6 +1,6 @@
 # Cascade Downloader privacy policy
 
-Last updated: 7 December 2026
+Last updated: 25 December 2026
 
 Cascade Downloader ("Cascade") is made by Parthiv Patel. It is designed to collect nothing about you.
 
@@ -11,6 +11,8 @@ Cascade Downloader ("Cascade") is made by Parthiv Patel. It is designed to colle
 **Subtitles.** Speech recognition runs on your Mac; audio and video never leave it. The first time, Cascade downloads the speech model from Hugging Face.
 
 **Translation (optional).** If you add an API key for Anthropic (Claude), OpenAI or Google (Gemini) and allow it when Cascade asks, the subtitle text of the video you choose is sent to that service with your key, under that service's own privacy policy. File names, audio and video are not sent. Remove the key in Settings → Subtitles to stop this.
+
+**Dubbing (optional, not in the App Store edition).** If you dub a video, its sound and subtitle text are passed to the VoiceStudio app on the same Mac. Cascade sends them nowhere else, and asks VoiceStudio to delete its working copy afterwards.
 
 **Keychain.** API keys are stored in your Mac's Keychain.
 

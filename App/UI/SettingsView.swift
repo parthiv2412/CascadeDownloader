@@ -377,6 +377,10 @@ private struct SubtitleSettings: View {
                 }
             }
 
+            #if !APPSTORE
+            DubbingSettings()
+            #endif
+
             Section("Output") {
                 Toggle("Merge subtitles into the video as tracks", isOn: $manager.settings.embedSubtitles)
                 Text("After every subtitle job, the new subtitles replace any subtitle tracks already in the video. English is turned on by default; the original language is a second track. Switch tracks in QuickTime (View → Subtitles), IINA or VLC. The .srt files are always kept next to the video.")
@@ -386,3 +390,62 @@ private struct SubtitleSettings: View {
         .formStyle(.grouped)
     }
 }
+
+#if !APPSTORE
+/// Settings → Subtitles → English dubbing.
+private struct DubbingSettings: View {
+    @Environment(DownloadManager.self) private var manager
+    @State private var voices: [VoiceStudio.Voice] = []
+    @State private var status: String?
+    @State private var loading = false
+
+    var body: some View {
+        let settings = manager.settings
+        Section("English dubbing (VoiceStudio)") {
+            Picker("Voice", selection: Binding(
+                get: { manager.settings.dubVoice },
+                set: { id in
+                    if id == VoiceStudio.copySpeakers, !DubConsent.ensure() { return }
+                    manager.settings.dubVoice = id
+                    manager.settings.dubVoiceName = voices.first { $0.id == id }?.name ?? ""
+                }
+            )) {
+                Text("VoiceStudio's included voice").tag("")
+                ForEach(voices.filter { $0.id != VoiceStudio.includedVoice }) { Text($0.name).tag($0.id) }
+                Text("Copy the voices in the video (needs their permission)").tag(VoiceStudio.copySpeakers)
+                if !settings.dubVoice.isEmpty, settings.dubVoice != VoiceStudio.copySpeakers, !voices.contains(where: { $0.id == settings.dubVoice }) {
+                    Text(settings.dubVoiceName.isEmpty ? "Saved voice" : settings.dubVoiceName).tag(settings.dubVoice)
+                }
+            }
+            HStack {
+                Button("Load My VoiceStudio Voices") { load(open: true) }.disabled(loading)
+                if loading { ProgressView().controlSize(.small) }
+                if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+            }
+            Text("Right-click a finished video → Dub into English. The free VoiceStudio app speaks the English subtitles on this Mac, keeps the music and background sounds, and adds the result as a second sound track; the original stays in the video. One voice speaks every line unless you choose to copy the voices in the video.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .task { load(open: false) }
+    }
+
+    /// - Parameter open: start VoiceStudio if it's closed (only when the button is clicked).
+    private func load(open: Bool) {
+        loading = open
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                if open {
+                    status = "Starting VoiceStudio…"
+                    try await VoiceStudio.start()
+                } else {
+                    guard await VoiceStudio.isReady() else { return }
+                }
+                voices = try await VoiceStudio.voices()
+                status = open ? (voices.isEmpty ? "No saved voices yet. Make one in VoiceStudio." : "\(voices.count) voice\(voices.count == 1 ? "" : "s") found.") : nil
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+}
+#endif

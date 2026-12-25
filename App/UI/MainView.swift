@@ -315,8 +315,16 @@ struct DownloadTable: View {
                         mergeCandidates.forEach { manager.mergeSubtitles($0) }
                     }
                 }
+                #if !APPSTORE
+                let dubCandidates = subtitleCandidates.filter { $0.record.subtitleLanguage != "en" }
+                if !dubCandidates.isEmpty {
+                    Button(dubCandidates.contains { $0.record.dubbed == true } ? "Dub into English Again" : "Dub into English (VoiceStudio)") {
+                        dubCandidates.forEach { manager.dubIntoEnglish($0) }
+                    }
+                }
+                #endif
             } else {
-                Button("Cancel Subtitles") { busy.forEach { manager.cancelSubtitles($0) } }
+                Button(Edition.isAppStore ? "Cancel Subtitles" : "Cancel Subtitles or Dub") { busy.forEach { manager.cancelSubtitles($0) } }
             }
             if items.count == 1, let item = items.first, let files = item.record.subtitleFiles, !files.isEmpty {
                 Button("Show Subtitle Files") {
