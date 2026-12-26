@@ -1,0 +1,22 @@
+# Puts an already built copy on a draft release (visible only to the repository's owner).
+name: Mac draft release
+on:
+  push:
+    branches: [mac-build]
+    paths: [.github/workflows/mac-draft-release.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: "51894724755"
+    steps:
+      - run: |
+          gh run download "$BUILD_RUN" -n Cascade-Mac-macos-15
+          sha256sum Cascade-Mac.zip
+          gh release create mac-build-1 Cascade-Mac.zip --draft --target mac-build \
+            --title "Cascade for Mac (test build)" --notes "Built from the mac-build branch. Not notarized."

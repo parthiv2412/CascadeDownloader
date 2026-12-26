@@ -1,8 +1,7 @@
 # Builds a ready-to-install copy of the full (non App Store) edition for Apple silicon Macs.
 name: Mac build
 on:
-  push:
-    branches: [mac-build]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
