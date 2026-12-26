@@ -175,7 +175,8 @@ final class Transcriber: @unchecked Sendable {
         )
         if cancelRequested { throw CancellationError() }
 
-        return results.flatMap { $0.segments }.map { s in
+        let segments: [TranscriptionSegment] = results.flatMap { $0.segments }
+        return segments.map { (s: TranscriptionSegment) -> RawSegment in
             RawSegment(
                 start: Double(s.start),
                 end: Double(s.end),
