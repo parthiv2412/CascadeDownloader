@@ -1,0 +1,42 @@
+# Builds a ready-to-install copy of the full (non App Store) edition for Apple silicon Macs.
+name: Mac build
+on:
+  push:
+    branches: [mac-build]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          for t in xcodegen node nasm pkg-config; do command -v $t >/dev/null || brew install $t; done
+      - name: FFmpeg (LGPL)
+        run: scripts/build-ffmpeg.sh
+      - name: App and extension
+        run: |
+          scripts/bootstrap.sh
+          xcodebuild -version
+          xcodebuild -project CascadeDownloader.xcodeproj -scheme CascadeDownloader \
+            -configuration Release -derivedDataPath build -destination 'platform=macOS,arch=arm64' -quiet build
+      - name: Check and package
+        run: |
+          APP="build/Build/Products/Release/Cascade Downloader.app"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/Cascade Downloader"
+          "$APP/Contents/MacOS/ffmpeg" -hide_banner -version | head -1
+          test -x "$APP/Contents/MacOS/cascade-nmh"
+          test -f Extension/dist/chromium/manifest.json
+          mkdir -p "out/Cascade"
+          ditto "$APP" "out/Cascade/Cascade Downloader.app"
+          ditto Extension/dist/chromium "out/Cascade/Cascade Chrome Extension"
+          ditto -c -k --keepParent out/Cascade Cascade-Mac.zip
+          shasum -a 256 Cascade-Mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cascade-Mac
+          path: Cascade-Mac.zip
+          compression-level: 0
